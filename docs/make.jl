@@ -24,6 +24,7 @@ makedocs(
             "Hydrogen bonds" => "hydrogen_bonds.md",
             "Distances and misc." => "Structural_properties.md",
             "Dihedral angle analysis" => "Dihedrals.md",
+            "J coupling constants" => "karplus.md",
             "Secondary structure" => "secondary_structures.md",
             "Structural alignment" => "structural_alignment.md",
         ],

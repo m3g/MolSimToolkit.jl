@@ -33,6 +33,7 @@ using LinearAlgebra: norm, cross, dot, diag
 using Reexport: @reexport
 using ProgressMeter: Progress, next!, @showprogress
 import Statistics: mean
+using Statistics: std
 using Printf: @sprintf, @printf
 
 export wrap, wrap_to_first
@@ -82,6 +83,7 @@ include("./miscellaneous_functions/center_of_mass.jl")
 include("./miscellaneous_functions/most_representative_structure.jl")
 include("./secondary_structure/secondary_structure.jl")
 include("./hydrogen_bonds/hydrogen_bonds.jl")
+include("./nmr/karplus.jl")
 
 # Dynamical properties
 include("./time_dependent/occupancy.jl")

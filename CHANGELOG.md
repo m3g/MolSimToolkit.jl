@@ -12,6 +12,7 @@ MolSimToolkit.jl Changelog
 
 Version 3.0.2-DEV
 -------------
+- ![FEATURE][badge-feature] New `j_couplings` function, computing the ³J(HN,Hα) scalar coupling constants of the residues of a protein or peptide for every frame of a simulation, through a Karplus equation. The coefficients are given as a `KarplusParameters` object, with the sets of the literature collected in `KarplusHNHA`, and user-defined coefficients supported. Glycine residues yield two couplings each, with the branch of the Karplus curve of each Hα assigned from the geometry. The `karplus` function evaluates the equation on its own, for a single torsion angle.
 
 Version 3.0.1
 -------------
