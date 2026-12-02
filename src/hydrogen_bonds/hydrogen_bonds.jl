@@ -40,15 +40,15 @@ julia> using MolSimToolkit, MolSimToolkit.Testing, LazyArtifacts
 
 julia> sim = Simulation(test_file("popc_membrane.pdb"), test_file("popc_membrane.dcd"));
 
-julia> hbs = hydrogen_bonds(sim, "protein")
+julia> hbs = hydrogen_bonds(sim, "protein"; show_progress=false)
 OrderedCollections.OrderedDict{String, Vector{Int64}} with 1 entry:
   "protein => protein" => [32, 28, 27, 27, 26]
 
-julia> hbs = hydrogen_bonds(sim, "protein" => "water")
+julia> hbs = hydrogen_bonds(sim, "protein" => "water"; show_progress=false)
 OrderedCollections.OrderedDict{String, Vector{Int64}} with 1 entry:
   "protein => water" => [75, 81, 76, 68, 80]
 
-julia> hbs = hydrogen_bonds(sim, "protein", "protein" => "water", "water" => "resname POPC")
+julia> hbs = hydrogen_bonds(sim, "protein", "protein" => "water", "water" => "resname POPC"; show_progress=false)
 OrderedCollections.OrderedDict{String, Vector{Int64}} with 3 entries:
   "protein => protein"    => [32, 28, 27, 27, 26]
   "protein => water"      => [75, 81, 76, 68, 80]
