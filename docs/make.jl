@@ -26,7 +26,7 @@ makedocs(
             "Plotting style" => "plotting_style.md",
 #            "Developer zone" => "Developer.md",
         ],
-        "Structural analyses" => Any[
+        "Structure" => Any[
             "Hydrogen bonds" => "hydrogen_bonds.md",
             "Distances and misc." => "Structural_properties.md",
             "Dihedral angle analysis" => "Dihedrals.md",
@@ -34,7 +34,7 @@ makedocs(
             "Secondary structure" => "secondary_structures.md",
             "Structural alignment" => "structural_alignment.md",
         ],
-        "Simulation statistics" => Any[
+        "Statistics" => Any[
             "Block averages" => "block_averages.md",
             "Replica exchange" => "remd.md",
         ],
@@ -42,7 +42,7 @@ makedocs(
             "Coordination numbers" => "Solvation_and_interactions.md",
             "Molecular Minimum Distances" => "molecular_minimum_distances.md",
         ],
-        "Dynamical properties" => Any[
+        "Dynamics" => Any[
             "Site occupancy" => "time_dependent/occupancy.md",
             "Intermittent correlation" => "time_dependent/intermittent_correlation.md",
             "Self-diffusion coefficient" => "time_dependent/self_diffusion.md",
