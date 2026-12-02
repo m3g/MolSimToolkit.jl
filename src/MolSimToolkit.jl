@@ -7,7 +7,8 @@ import LaTeXStrings # only because Aqua complains: used in the Plotting extensio
 
 # Names and functions shared between different packages (defined in PDBToolsBase) and that
 # are extended here
-import PDBToolsBase: center_of_mass,
+import PDBToolsBase: Atom, 
+                     center_of_mass,
                      distances,
                      coordination_number,
                      wrap,
@@ -36,6 +37,7 @@ import Statistics: mean
 using Statistics: std
 using Printf: @sprintf, @printf
 
+export Atom
 export wrap, wrap_to_first
 export distances
 export dihedral, dihedrals, average_dihedrals

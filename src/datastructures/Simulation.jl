@@ -583,7 +583,7 @@ julia> using MolSimToolkit, MolSimToolkit.Testing, LazyArtifacts, PDBTools
 julia> sim = Simulation(test_file("popc_membrane.pdb"), test_file("popc_membrane.dcd"));
 
 julia> goto_frame!(sim, 4)
-Simulation 
+Simulation
     Atom type: Atom{Nothing}
     PDB file: /home/leandro/.julia/artifacts/86db7e8c748e1097601a090dcc7304f11dc08e7a/popc_membrane.pdb
     Trajectory file: /home/leandro/.julia/artifacts/86db7e8c748e1097601a090dcc7304f11dc08e7a/popc_membrane.dcd
@@ -591,6 +591,8 @@ Simulation
     Frames to consider: 1, 2, 3, 4, 5
     Number of frames to consider: 5
     Current frame: 4
+
+
 
 ```
 

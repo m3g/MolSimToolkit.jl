@@ -464,9 +464,7 @@ julia> result.labels
  "CYS2-HA"
  "ASP3-HA"
  "TYR4-HA"
- "THR5-HA"
- "CYS6-HA"
- "GLY7-HA1"
+ ⋮
  "GLY7-HA2"
  "SER8-HA"
 
@@ -475,9 +473,7 @@ julia> result.phases # GLY7 has one Hα on each branch of the curve
  -60.0
  -60.0
  -60.0
- -60.0
- -60.0
-  60.0
+   ⋮
  -60.0
  -60.0
 
@@ -486,9 +482,7 @@ julia> mean(result) # ⟨J⟩ of each coupling, in Hz
  7.094991077547938
  5.179680223030724
  9.63534740903844
- 9.249965727778193
- 9.547903029605422
- 4.40018611598321
+ ⋮
  5.999326820858597
  8.697797382431826
 ```
