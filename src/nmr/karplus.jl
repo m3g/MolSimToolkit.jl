@@ -665,6 +665,69 @@ end
     r_nowarn = @test_nowarn j_couplings(sim, atoms; silent=true)
     @test r_nowarn.J ≈ r.J
 
+    # show methods
+    using ShowMethodTesting
+    @test parse_show(KarplusHNHA.vuister_bax_1993) ≈ """
+    KarplusParameters: J(θ) = A cos²(θ) + B cos(θ) + C, with θ = angle + phase
+        A = 6.51; B = -1.76; C = 1.6
+        phase = -60.0°
+        reference: Vuister & Bax, J. Am. Chem. Soc. 115, 7772-7777 (1993); rmsd 0.73 Hz
+    """
+    @test parse_show(KarplusParameters(7.0, -1.0, 1.5)) ≈ """
+    KarplusParameters: J(θ) = A cos²(θ) + B cos(θ) + C, with θ = angle + phase
+        A = 7.0; B = -1.0; C = 1.5
+        phase = -60.0°
+        reference: (user-defined)
+    """
+    # more than 10 couplings: only the first 10 are listed
+    r_many = j_couplings(sim, read_pdb(test_file("protein_tmao.pdb"), "protein and resnum <= 15"); silent=true)
+    @test parse_show(r_many) ≈ """
+    -------------------------------------------------------------------
+    JCouplings: ³J(HN,Hα) coupling constants, in Hz
+    -------------------------------------------------------------------
+    Number of couplings: 15
+    Number of frames: 20
+    Karplus parameters: A = 6.51, B = -1.76, C = 1.6
+    reference: Vuister & Bax, J. Am. Chem. Soc. 115, 7772-7777 (1993); rmsd 0.73 Hz
+
+    ⟨J⟩ ± std of each coupling:
+      CYS2-HA          phase = -60.0°  ⟨J⟩ =   7.09 ±  2.39
+      ASP3-HA          phase = -60.0°  ⟨J⟩ =   5.18 ±  2.29
+      TYR4-HA          phase = -60.0°  ⟨J⟩ =   9.64 ±  0.27
+      THR5-HA          phase = -60.0°  ⟨J⟩ =   9.25 ±  0.83
+      CYS6-HA          phase = -60.0°  ⟨J⟩ =   9.55 ±  0.41
+      GLY7-HA1         phase = +60.0°  ⟨J⟩ =   4.40 ±  1.47
+      GLY7-HA2         phase = -60.0°  ⟨J⟩ =   6.00 ±  1.07
+      SER8-HA          phase = -60.0°  ⟨J⟩ =   8.70 ±  1.56
+      ASN9-HA          phase = -60.0°  ⟨J⟩ =   9.02 ±  1.24
+      CYS10-HA         phase = -60.0°  ⟨J⟩ =   9.24 ±  0.65
+      ⋮ (5 more)
+    -------------------------------------------------------------------
+    """
+    # a single frame, where the standard deviation is reported as zero, and user-defined parameters
+    sim1 = Simulation(test_file("protein_tmao.pdb"), test_file("protein_tmao.dcd"); frames=[1])
+    r1 = j_couplings(sim1, atoms; silent=true, parameters=KarplusParameters(6.51, -1.76, 1.60))
+    @test parse_show(r1) ≈ """
+    -------------------------------------------------------------------
+    JCouplings: ³J(HN,Hα) coupling constants, in Hz
+    -------------------------------------------------------------------
+    Number of couplings: 8
+    Number of frames: 1
+    Karplus parameters: A = 6.51, B = -1.76, C = 1.6
+    reference: (user-defined)
+
+    ⟨J⟩ ± std of each coupling:
+      CYS2-HA          phase = -60.0°  ⟨J⟩ =   5.95 ±  0.00
+      ASP3-HA          phase = -60.0°  ⟨J⟩ =   9.87 ±  0.00
+      TYR4-HA          phase = -60.0°  ⟨J⟩ =   9.77 ±  0.00
+      THR5-HA          phase = -60.0°  ⟨J⟩ =   9.85 ±  0.00
+      CYS6-HA          phase = -60.0°  ⟨J⟩ =   9.28 ±  0.00
+      GLY7-HA1         phase = +60.0°  ⟨J⟩ =   8.94 ±  0.00
+      GLY7-HA2         phase = -60.0°  ⟨J⟩ =   1.49 ±  0.00
+      SER8-HA          phase = -60.0°  ⟨J⟩ =   3.87 ±  0.00
+    -------------------------------------------------------------------
+    """
+
     # Informative error when the hydrogens cannot be found
     @test_throws ArgumentError j_couplings(sim, atoms; silent=true, ha_names=("HX",))
     @test_throws ArgumentError j_couplings(sim, atoms; silent=true, hn_names=("HX",))
