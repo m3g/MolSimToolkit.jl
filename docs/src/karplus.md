@@ -66,11 +66,22 @@ geometry of the first frame, by comparing the observed H-N-Cα-Hα torsion with 
 ideal torsion of each branch. This amounts to a stereospecific assignment of the
 geminal protons, and is reported in the `phases` field of the result.
 
+The naming of the two protons as Hα2 and Hα3, and their correspondence to the
+*Re* and *Si* hydrogens, follows Markley et al. (1998); the labels reported here are
+the atom names found in the structure file, whatever they are, and the branch
+assignment is made from the geometry and not from the names.
+
 !!! note
     The experimental couplings of glycine are frequently *not* stereospecifically
     assigned, because assigning the pro-R and pro-S protons requires additional
     measurements. In that case only the pair of computed couplings, or their sum,
     can be compared with experiment, not each one individually.
+
+    Smith et al. (2021) assign them for hen egg-white lysozyme by exactly this
+    route — taking the assignment suggested by the couplings computed from
+    unrestrained MD simulations — and report that for one glycine of the eleven the
+    criterion was inconclusive. `j_couplings` warns when the two Hα of a residue
+    fall on the same branch, which is the degenerate case of the same problem.
 
 ## Averaging over the trajectory
 
@@ -84,35 +95,85 @@ which is of the order of the spread of the Karplus curve itself.
 
 ## Choice of coefficients, and their conventions
 
-Three sets of coefficients for ³J(HN,Hα), all of the form
-`J(φ) = A cos²(φ - 60°) + B cos(φ - 60°) + C`, are available in `KarplusHNHA`.
-Their rmsd against the same set of 86 residues of Staphylococcal nuclease,
-including 5 glycines, as reported by Vuister & Bax (1993), is:
+Nine sets of coefficients for ³J(HN,Hα) are available in `KarplusHNHA`, all of the
+form `J(φ) = A cos²(φ + phase) + B cos(φ + phase) + C`:
 
-| set                | A    | B     | C    | rmsd    |
-|:-------------------|:-----|:------|:-----|:--------|
-| `vuister_bax_1993` | 6.51 | -1.76 | 1.60 | 0.73 Hz |
-| `pardi_1984`       | 6.4  | -1.4  | 1.9  | 0.76 Hz |
-| `ludvigsen_1991`   | 6.7  | -1.3  | 1.5  | 0.82 Hz |
+| set | A | B | C | phase | rmsd | kind |
+|:---|:---|:---|:---|:---|:---|:---|
+| `pardi_1984` | 6.4 | -1.4 | 1.9 | -60 | 0.76 Hz | empirical |
+| `ludvigsen_1991` | 6.7 | -1.3 | 1.5 | -60 | 0.82 Hz | empirical |
+| `vuister_bax_1993` | 6.51 | -1.76 | 1.60 | -60 | 0.73 Hz | empirical (default) |
+| `hu_bax_1997_xray` | 6.47 | -1.43 | 2.03 | -60 | 0.70 Hz | empirical |
+| `hu_bax_1997` | 7.09 | -1.42 | 1.55 | -60 | 0.39 Hz | empirical |
+| `schmidt_1999_flavodoxin` | 7.90 | -1.05 | 0.65 | -60 | | empirical |
+| `bruschweiler_case_1994` | 9.5 | -1.4 | 0.3 | -60 | | static |
+| `case_2000_dft1` | 9.44 | -1.53 | -0.07 | -60 | | static (DFT) |
+| `case_2000_dft2` | 9.14 | -2.28 | -0.29 | -64.51 | | static (DFT) |
 
-The three sets give similar results: evaluated at the canonical backbone angles,
-they predict 3.5–3.9 Hz for an α-helix (`φ = -57°`) and 8.7–9.1 Hz for an
-antiparallel β-sheet (`φ = -139°`), reproducing the small and large couplings that
-make these constants a useful diagnostic of secondary structure.
+All of them reproduce the diagnostic values the couplings are used for — a small
+coupling for an α-helix and a large one for a β-sheet:
+
+| set | α-helix (φ = -57°) | antiparallel β-sheet (φ = -139°) |
+|:---|:---|:---|
+| `pardi_1984` | 3.85 | 8.95 |
+| `vuister_bax_1993` | 3.74 | 9.08 |
+| `hu_bax_1997` | 3.66 | 9.23 |
+| `bruschweiler_case_1994` | 2.89 | 10.12 |
+| `case_2000_dft1` | 2.57 | 9.82 |
+
+### Empirical or static coefficients?
+
+!!! warning
+    This choice matters for a trajectory, and the default is not necessarily the
+    right one for an ensemble average.
+
+The empirical sets span `A` from 6.4 to 7.9 Hz, and the static ones cluster near
+9.5 Hz. The difference is not noise. Brüschweiler & Case (1994) explained the
+scatter among the empirical curves as *differential angular averaging*: a curve
+fitted by matching couplings measured in solution to the `φ` angles of a single
+static crystal structure absorbs the motional averaging of `φ` into its
+coefficients, and so comes out flattened, by an amount that depends on how mobile
+the molecule is. Case et al. (2000) found their DFT curves, computed on rigid
+geometries, to closely match the zero-motion extrapolation of that analysis,
+supporting the interpretation.
+
+Since `j_couplings` averages the coupling over the frames explicitly:
+
+- a **static** set (`bruschweiler_case_1994`, `case_2000_dft1`, `case_2000_dft2`)
+  is the choice consistent with that averaging, because the motion is accounted
+  for by the ensemble itself;
+- an **empirical** set applies the motional narrowing a second time, on top of the
+  averaging over frames, and so compresses the range of the computed `⟨J⟩`.
+
+The effect grows with the flexibility of the molecule, so it is largest exactly
+where the couplings are most informative, such as a short or disordered peptide.
+On the other hand, most published comparisons of simulations against experimental
+³J couplings use an empirical set, so an empirical set is what is comparable with
+that literature. The default is `vuister_bax_1993` for that reason, and not because
+it is the most appropriate for an ensemble average. Switching is one keyword:
+
+```julia-repl
+julia> result = j_couplings(sim, atoms; parameters=KarplusHNHA.bruschweiler_case_1994)
+```
+
+Independently of this choice, the Karplus relation itself carries an uncertainty of
+about 1–2 Hz (Smith et al., 2021).
+
+### Geometry convention
 
 !!! warning
     The coefficients are only meaningful together with the convention under which
-    they were fitted. These sets were fitted against `φ` taken from crystal
-    structures, assuming ideal geometry at the Cα (`θ = φ - 60°`), which is the
-    convention used by default. Setting `ideal_geometry=false` uses instead the
-    H-N-Cα-Hα torsion as it is actually observed in each frame: geometrically
-    exact, but no longer consistent with how the coefficients were parametrized,
-    since the fit absorbed the error of the ideal-geometry assumption.
+    they were fitted. All the sets above were fitted against `φ`, assuming ideal
+    geometry at the Cα, which is the convention used by default. Setting
+    `ideal_geometry=false` uses instead the H-N-Cα-Hα torsion as it is actually
+    observed in each frame: geometrically exact, but no longer consistent with how
+    the coefficients were parametrized, since the fit absorbed the error of the
+    ideal-geometry assumption.
 
 Use your own coefficients by building a `KarplusParameters` object:
 
 ```julia-repl
-julia> p = KarplusParameters(7.09, -1.42, 1.55; phase=-60.0, reference="my fit")
+julia> p = KarplusParameters(9.5, -1.4, 0.3; phase=-60.0, reference="my fit")
 
 julia> result = j_couplings(sim, atoms; parameters=p)
 ```
@@ -125,6 +186,17 @@ boundary conditions. This is a no-op for trajectories without a unit cell, and c
 be disabled with `reconstruct_structure=false`. By default the atoms of all the
 residues that contribute couplings are reconstructed; a different set can be given
 with the `indices` keyword argument.
+
+## References
+
+- Pardi, Billeter & Wüthrich, *J. Mol. Biol.* **180**, 741-751 (1984).
+- Vuister & Bax, *J. Am. Chem. Soc.* **115**, 7772-7777 (1993).
+- Brüschweiler & Case, *J. Am. Chem. Soc.* **116**, 11199-11200 (1994).
+- Hu & Bax, *J. Am. Chem. Soc.* **119**, 6360-6368 (1997).
+- Markley et al., *J. Biomol. NMR* **12**, 1-23 (1998).
+- Schmidt, Blümel, Löhr & Rüterjans, *J. Biomol. NMR* (1999).
+- Case, Scheurer & Brüschweiler, *J. Am. Chem. Soc.* **122**, 10390-10397 (2000).
+- Smith, van Gunsteren, Stankiewicz & Hansen, *J. Biomol. NMR* **75**, 39-70 (2021).
 
 ## Reference functions
 

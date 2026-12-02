@@ -73,24 +73,90 @@ end
     KarplusHNHA
 
 Named tuple of `KarplusParameters` from the literature for the ³J(HN,Hα) coupling,
-all of the form `J(φ) = A cos²(φ - 60°) + B cos(φ - 60°) + C`:
+all of the form `J(φ) = A cos²(φ + phase) + B cos(φ + phase) + C`:
 
-| set                | A    | B     | C    | rmsd of the fit |
-|:-------------------|:-----|:------|:-----|:----------------|
-| `vuister_bax_1993` | 6.51 | -1.76 | 1.60 | 0.73 Hz         |
-| `pardi_1984`       | 6.4  | -1.4  | 1.9  | 0.76 Hz         |
-| `ludvigsen_1991`   | 6.7  | -1.3  | 1.5  | 0.82 Hz         |
+| set                       | A    | B     | C     | phase  | rmsd    |
+|:--------------------------|:-----|:------|:------|:-------|:--------|
+| `pardi_1984`              | 6.4  | -1.4  | 1.9   | -60    | 0.76 Hz |
+| `ludvigsen_1991`          | 6.7  | -1.3  | 1.5   | -60    | 0.82 Hz |
+| `vuister_bax_1993`        | 6.51 | -1.76 | 1.60  | -60    | 0.73 Hz |
+| `hu_bax_1997_xray`        | 6.47 | -1.43 | 2.03  | -60    | 0.70 Hz |
+| `hu_bax_1997`             | 7.09 | -1.42 | 1.55  | -60    | 0.39 Hz |
+| `schmidt_1999_flavodoxin` | 7.90 | -1.05 | 0.65  | -60    |         |
+| `bruschweiler_case_1994`  | 9.5  | -1.4  | 0.3   | -60    |         |
+| `case_2000_dft1`          | 9.44 | -1.53 | -0.07 | -60    |         |
+| `case_2000_dft2`          | 9.14 | -2.28 | -0.29 | -64.51 |         |
 
-The three sets, and the rmsd values (obtained for the same set of 86 residues of
-Staphylococcal nuclease, including 5 glycines), are those reported by Vuister &
-Bax, *J. Am. Chem. Soc.* **115**, 7772-7777 (1993).
+The default of [`j_couplings`](@ref) is `vuister_bax_1993`.
 
-None of these sets is specific to glycine: glycine residues were *included* in the
-fits, with the coupling to the second Hα described by the same curve with `φ`
-offset by 120°, that is, with `phase=+60.0` instead of `phase=-60.0`. This is the
-convention [`j_couplings`](@ref) follows, which is why no separate glycine
-coefficients are provided here. Pass your own [`KarplusParameters`](@ref) to use a
-different parametrization.
+The first five sets are *empirical*: they were obtained by matching ³J couplings
+measured in solution to the `φ` angles of a crystal structure (Staphylococcal
+nuclease for `vuister_bax_1993`, `pardi_1984` and `ludvigsen_1991`, with the rmsd
+of all three taken from Vuister & Bax (1993) for the same 86 residues; ubiquitin
+for `hu_bax_1997_xray`). `hu_bax_1997` is instead fitted against `φ` angles derived
+self-consistently from five other `φ`-related couplings of ubiquitin, and is the
+set usually quoted from that work. `schmidt_1999_flavodoxin` is the empirical set
+for flavodoxin, as tabulated by Case et al. (2000).
+
+The last three sets are *static*, or "zero-motion", curves, and are discussed
+below: `bruschweiler_case_1994` is the curve extrapolated to zero motion from the
+scatter of the empirical sets, and `case_2000_dft1`/`case_2000_dft2` are the DFT
+curves computed by Case et al. (2000) for the Ace-Ala-NMe and Ala-Ala-NH₂
+dipeptides, which closely match that extrapolation.
+
+# Empirical or static coefficients?
+
+The empirical sets span `A` from 6.4 to 7.9 Hz, and the static ones cluster near
+9.5 Hz. The difference is not noise. Brüschweiler & Case (1994) explained the
+scatter among the empirical curves as *differential angular averaging*: a curve
+fitted to couplings measured on a flexible molecule, against a single static
+structure, absorbs the motional averaging of `φ` into its coefficients, and so
+comes out flattened by an amount that depends on how mobile the molecule is. Case
+et al. (2000) found their DFT curves, computed on rigid geometries, to closely
+match the zero-motion extrapolation, which supports that interpretation.
+
+This matters for a trajectory, because [`j_couplings`](@ref) averages the coupling
+over the frames explicitly:
+
+- a *static* set (`bruschweiler_case_1994`, `case_2000_dft1`, `case_2000_dft2`) is
+  the choice consistent with that averaging, since the motion is accounted for by
+  the ensemble itself;
+- an *empirical* set applies the motional narrowing a second time, on top of the
+  averaging over frames, and so compresses the range of the computed `⟨J⟩`.
+
+The effect grows with the flexibility of the molecule, and is therefore largest
+exactly where the couplings are most interesting, such as a short or disordered
+peptide. Note, however, that most published comparisons of simulations with
+experimental ³J couplings use an empirical set, so an empirical set is the choice
+that is comparable with that literature; the default of `j_couplings` is
+`vuister_bax_1993` for that reason, not because it is the most appropriate for an
+ensemble average.
+
+Independently of this choice, the Karplus relation itself carries an uncertainty of
+about 1-2 Hz (Smith et al., 2021).
+
+# Glycine
+
+None of these sets is specific to glycine, and none of the works above reports
+glycine-specific coefficients: Vuister & Bax *included* glycine residues in their
+fit, describing the coupling to the second Hα with the same curve and `φ` offset by
+120°. This is the convention [`j_couplings`](@ref) follows, which is why no
+separate glycine coefficients are provided here. Pass your own
+[`KarplusParameters`](@ref) to use a different parametrization.
+
+# References
+
+- Pardi, Billeter & Wüthrich, *J. Mol. Biol.* **180**, 741-751 (1984), and
+  Ludvigsen et al., as quoted and tested by Vuister & Bax (1993).
+- Vuister & Bax, *J. Am. Chem. Soc.* **115**, 7772-7777 (1993).
+- Brüschweiler & Case, *J. Am. Chem. Soc.* **116**, 11199-11200 (1994).
+- Hu & Bax, *J. Am. Chem. Soc.* **119**, 6360-6368 (1997), Table 2.
+- Schmidt, Blümel, Löhr & Rüterjans, *J. Biomol. NMR* (1999), as tabulated by
+  Case et al. (2000).
+- Case, Scheurer & Brüschweiler, *J. Am. Chem. Soc.* **122**, 10390-10397 (2000),
+  Table 1.
+- Smith, van Gunsteren, Stankiewicz & Hansen, *J. Biomol. NMR* **75**, 39-70
+  (2021).
 
 # Example
 
@@ -101,17 +167,35 @@ julia> KarplusHNHA.vuister_bax_1993.A
 6.51
 
 julia> keys(KarplusHNHA)
-(:vuister_bax_1993, :pardi_1984, :ludvigsen_1991)
+(:pardi_1984, :ludvigsen_1991, :vuister_bax_1993, :hu_bax_1997_xray, :hu_bax_1997, :schmidt_1999_flavodoxin, :bruschweiler_case_1994, :case_2000_dft1, :case_2000_dft2)
+
+julia> karplus(KarplusHNHA.vuister_bax_1993, -139.0) # empirical, β-sheet φ
+9.084087696044678
+
+julia> karplus(KarplusHNHA.bruschweiler_case_1994, -139.0) # static curve
+10.116777085470973
 ```
 
 """
 const KarplusHNHA = (
-    vuister_bax_1993=KarplusParameters(6.51, -1.76, 1.60; phase=-60.0,
-        reference="Vuister & Bax, J. Am. Chem. Soc. 115, 7772-7777 (1993); rmsd 0.73 Hz"),
     pardi_1984=KarplusParameters(6.4, -1.4, 1.9; phase=-60.0,
         reference="Pardi et al. (1984), as quoted and tested by Vuister & Bax (1993); rmsd 0.76 Hz"),
     ludvigsen_1991=KarplusParameters(6.7, -1.3, 1.5; phase=-60.0,
         reference="Ludvigsen et al., as quoted and tested by Vuister & Bax (1993); rmsd 0.82 Hz"),
+    vuister_bax_1993=KarplusParameters(6.51, -1.76, 1.60; phase=-60.0,
+        reference="Vuister & Bax, J. Am. Chem. Soc. 115, 7772-7777 (1993); rmsd 0.73 Hz"),
+    hu_bax_1997_xray=KarplusParameters(6.47, -1.43, 2.03; phase=-60.0,
+        reference="Hu & Bax, J. Am. Chem. Soc. 119, 6360-6368 (1997), Table 2, ubiquitin X-ray φ; rmsd 0.70 Hz"),
+    hu_bax_1997=KarplusParameters(7.09, -1.42, 1.55; phase=-60.0,
+        reference="Hu & Bax, J. Am. Chem. Soc. 119, 6360-6368 (1997), Table 2, ubiquitin solution φ; rmsd 0.39 Hz"),
+    schmidt_1999_flavodoxin=KarplusParameters(7.90, -1.05, 0.65; phase=-60.0,
+        reference="Schmidt et al., J. Biomol. NMR (1999), flavodoxin, as tabulated by Case et al. (2000), Table 1"),
+    bruschweiler_case_1994=KarplusParameters(9.5, -1.4, 0.3; phase=-60.0,
+        reference="Brüschweiler & Case, J. Am. Chem. Soc. 116, 11199-11200 (1994); \"zero-motion\" curve, extrapolated"),
+    case_2000_dft1=KarplusParameters(9.44, -1.53, -0.07; phase=-60.0,
+        reference="Case et al., J. Am. Chem. Soc. 122, 10390-10397 (2000), Table 1, DFT 1 (Ace-Ala-NMe); static curve"),
+    case_2000_dft2=KarplusParameters(9.14, -2.28, -0.29; phase=-64.51,
+        reference="Case et al., J. Am. Chem. Soc. 122, 10390-10397 (2000), Table 1, DFT 2 (Ala-Ala-NH2); static curve"),
 )
 
 """
@@ -583,24 +667,60 @@ end
     # Canonical backbone conformations. The ³J(HN,Hα) of an α-helix (≈4 Hz) and of a
     # β-sheet (≈9 Hz) are the textbook diagnostic values, and reproducing them pins
     # down the phase convention: a sign error in the phase would place the helix on
-    # the wrong side of the curve.
-    for set in (KarplusHNHA.vuister_bax_1993, KarplusHNHA.pardi_1984, KarplusHNHA.ludvigsen_1991)
-        # ideal right-handed α-helix, φ = -57°: small coupling, ~4 Hz
-        @test 3.0 < karplus(set, -57.0) < 4.5
-        # antiparallel β-sheet, φ = -139°: large coupling, ~9 Hz
-        @test 8.0 < karplus(set, -139.0) < 10.0
+    # the wrong side of the curve. Every set of KarplusHNHA must do so, the static
+    # ("zero-motion") ones included.
+    for key in keys(KarplusHNHA)
+        set = KarplusHNHA[key]
+        # ideal right-handed α-helix, φ = -57°: small coupling
+        @test 2.0 < karplus(set, -57.0) < 4.5
+        # antiparallel β-sheet, φ = -139°: large coupling
+        @test 8.0 < karplus(set, -139.0) < 11.0
         # parallel β-sheet, φ = -119°, is near the maximum of the curve
         @test 9.0 < karplus(set, -119.0) <= maximum_karplus(set) + 1e-8
         # the sheet values must be well above the helical ones: this is the
         # diagnostic the couplings are used for
         @test karplus(set, -139.0) - karplus(set, -57.0) > 4.0
-        # polyproline II, φ = -75°, and the left-handed α-helix, φ = +57°, are
-        # intermediate, as is the random-coil average
-        @test 5.0 < karplus(set, -75.0) < 7.5
-        @test 5.0 < karplus(set, 57.0) < 7.5
-        # the curve is bounded, and θ = 0 (φ = -phase) is a stationary point
+        # polyproline II, φ = -75°, is intermediate; the left-handed α-helix,
+        # φ = +57°, sits near the local maximum of the curve, at θ ≈ 0, where
+        # J ≈ A + B + C
+        @test 4.0 < karplus(set, -75.0) < 7.5
+        @test 4.0 < karplus(set, 57.0) < 8.5
+        @test karplus(set, 57.0) ≈ set.A + set.B + set.C atol = 0.3
+        # the curve is bounded
         @test minimum_karplus(set) <= karplus(set, 0.0) <= maximum_karplus(set)
+        @test all(minimum_karplus(set) - 1e-8 <= karplus(set, φ) <= maximum_karplus(set) + 1e-8
+                  for φ in -180:5.0:180)
     end
+
+    # The five empirical sets must reproduce the textbook diagnostic values within
+    # a tight range: ≈4 Hz for an α-helix and ≈9 Hz for an antiparallel β-sheet
+    for key in (:pardi_1984, :ludvigsen_1991, :vuister_bax_1993, :hu_bax_1997_xray, :hu_bax_1997)
+        set = KarplusHNHA[key]
+        @test 3.4 < karplus(set, -57.0) < 4.1
+        @test 8.5 < karplus(set, -139.0) < 9.5
+    end
+
+    # The static ("zero-motion") curves are not narrowed by motional averaging, so
+    # they span a wider range than the empirical ones: this is the whole point of
+    # the distinction, and the reason the choice of set matters for an ensemble
+    # average. Compare the amplitudes A, and the spans of the curves.
+    for key in (:bruschweiler_case_1994, :case_2000_dft1, :case_2000_dft2)
+        static = KarplusHNHA[key]
+        @test static.A > 9.0
+        span(q) = maximum_karplus(q) - minimum_karplus(q)
+        @test span(static) > span(KarplusHNHA.vuister_bax_1993)
+        @test span(static) > span(KarplusHNHA.hu_bax_1997)
+    end
+    # the empirical amplitudes all fall below the static ones
+    @test all(KarplusHNHA[k].A < 8.0 for k in
+              (:pardi_1984, :ludvigsen_1991, :vuister_bax_1993, :hu_bax_1997_xray,
+               :hu_bax_1997, :schmidt_1999_flavodoxin))
+
+    # Sets with a phase other than -60° are handled: case_2000_dft2 has -64.51°, and
+    # the glycine branch assignment must still resolve to two distinct branches
+    r_dft2 = j_couplings(sim, atoms; silent=true, parameters=KarplusHNHA.case_2000_dft2)
+    @test length(unique(r_dft2.phases[igly])) == 2
+    @test only(diff(sort(r_dft2.phases[igly]))) ≈ 120.0
 
     # The two glycine branches are the same curve shifted by 120°, so a glycine
     # whose φ is helical puts one Hα near the helical value and the other elsewhere
