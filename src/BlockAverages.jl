@@ -126,6 +126,27 @@ function adjust_xinput(x_input, block_size, var="max_block_size")
     return x
 end
 
+#
+# Fits a single exponential, `exp(-t/tau)`, to the autocorrelation function `_autocor`,
+# returning the characteristic decay time `tau`, in units of the lag.
+#
+# `fitexp` starts its non-linear fit from a random initial guess, and occasionally diverges
+# from it, returning a large negative `tau` (about one call in 250, for a short series,
+# always close to -7.7e8 for the test series of this package). A characteristic decay time
+# cannot be negative, so the fit is simply repeated when that happens: the failure depends
+# only on the initial guess, so a new attempt succeeds with the same probability as any
+# other. The number of attempts is bounded, and the last value is returned if all of them
+# fail, so that an input for which the fit cannot succeed does not loop indefinitely.
+#
+function _fit_tau(lags, _autocor; max_attempts::Int=10)
+    local tau
+    for _ in 1:max_attempts
+        tau = fitexp(lags, _autocor, c=0.0, u=upper(a=1.1), l=lower(a=0.9)).b
+        tau > 0 && break
+    end
+    return tau
+end
+
 """
     block_average(
         x::AbstractVector{T};
@@ -190,27 +211,6 @@ julia> plot(b) # creates a plot with the results
 
 ```
 """
-#
-# Fits a single exponential, `exp(-t/tau)`, to the autocorrelation function `_autocor`,
-# returning the characteristic decay time `tau`, in units of the lag.
-#
-# `fitexp` starts its non-linear fit from a random initial guess, and occasionally diverges
-# from it, returning a large negative `tau` (about one call in 250, for a short series,
-# always close to -7.7e8 for the test series of this package). A characteristic decay time
-# cannot be negative, so the fit is simply repeated when that happens: the failure depends
-# only on the initial guess, so a new attempt succeeds with the same probability as any
-# other. The number of attempts is bounded, and the last value is returned if all of them
-# fail, so that an input for which the fit cannot succeed does not loop indefinitely.
-#
-function _fit_tau(lags, _autocor; max_attempts::Int=10)
-    local tau
-    for _ in 1:max_attempts
-        tau = fitexp(lags, _autocor, c=0.0, u=upper(a=1.1), l=lower(a=0.9)).b
-        tau > 0 && break
-    end
-    return tau
-end
-
 function block_average(
     x_input::AbstractVector{TINPUT};
     by=mean,
