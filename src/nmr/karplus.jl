@@ -650,6 +650,27 @@ end
     @test r_noreconstruct.J ≈ r.J
     @test !isnothing(unitcell(first_frame!(sim)))
 
+    # An explicit set of indices to reconstruct is accepted, and gives the same
+    # result for a structure that is whole
+    r_inds = j_couplings(sim, atoms; silent=true, indices=index.(atoms))
+    @test r_inds.J ≈ r.J
+    @test r_inds.labels == r.labels
+    # a range, rather than a vector, is also accepted
+    r_range = j_couplings(sim, atoms; silent=true,
+        indices=minimum(index.(atoms)):maximum(index.(atoms)))
+    @test r_range.J ≈ r.J
+
+    # Two Hα assigned to the same branch: the geometry at the Cα is not the expected
+    # one and the stereospecific assignment is not meaningful, so it warns. This is
+    # what happens when `ha_names` picks up an atom that is not an alpha hydrogen.
+    @test_logs (:warn,) (:warn,) match_mode = :any begin
+        j_couplings(sim, read_pdb(test_file("protein_tmao.pdb"),
+            "protein and resnum <= 3"); silent=true, ha_names=("HA", "HB1", "HB2"))
+    end
+    # ... and does not warn for the real glycine geometry
+    r_nowarn = @test_nowarn j_couplings(sim, atoms; silent=true)
+    @test r_nowarn.J ≈ r.J
+
     # Informative error when the hydrogens cannot be found
     @test_throws ArgumentError j_couplings(sim, atoms; silent=true, ha_names=("HX",))
     @test_throws ArgumentError j_couplings(sim, atoms; silent=true, hn_names=("HX",))

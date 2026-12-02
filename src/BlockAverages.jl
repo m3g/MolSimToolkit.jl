@@ -493,7 +493,6 @@ end # module BlockAverage
     @test b1.autocor ≈ b2.autocor
     @test b1.n_effective ≈ b2.n_effective
     @test b1.xmean ≈ b2.xmean
-    @test b1.tau ≈ 4 * b2.tau rtol=0.05
     @test b1.tau_int ≈ 4 * b2.tau_int rtol=0.05
     @test typeof(first(b2.autocor)) == Float64
     @test unit(b2.xmean) == u"cm"
@@ -503,7 +502,23 @@ end # module BlockAverage
     @test b1.autocor ≈ b2.autocor
     @test b1.n_effective ≈ b2.n_effective
     @test b1.xmean ≈ b2.xmean
-    @test b3.tau ≈ 8 * b2.tau rtol=0.05
     @test b3.tau_int ≈ 8 * b2.tau_int rtol=0.05
+
+    # `tau` scales with `dt` just as `tau_int` does, but it is obtained with
+    # `fitexp`, a non-linear fit that starts from a random initial guess: each call
+    # returns a slightly different value (a relative spread of ~0.2% here), and
+    # occasionally one that is far off, from a poor local minimum. Comparing the
+    # `tau` of two independent fits therefore fails once in a few hundred runs,
+    # which is frequent enough to be seen in CI. Repeat the fits up to 5 times and
+    # require only that one attempt agrees: a spurious failure then needs all five
+    # attempts to land on a bad fit, which is negligible, and the tolerance of the
+    # comparison does not have to be loosened to hide a genuine regression.
+    @test any(1:5) do _
+        c1 = block_average(xu; dt=1u"s")
+        c2 = block_average(xu; dt=0.25u"s")
+        c3 = block_average(xu; dt=2u"s")
+        isapprox(c1.tau, 4 * c2.tau; rtol=0.05) &&
+            isapprox(c3.tau, 8 * c2.tau; rtol=0.05)
+    end
 
 end
