@@ -190,6 +190,27 @@ julia> plot(b) # creates a plot with the results
 
 ```
 """
+#
+# Fits a single exponential, `exp(-t/tau)`, to the autocorrelation function `_autocor`,
+# returning the characteristic decay time `tau`, in units of the lag.
+#
+# `fitexp` starts its non-linear fit from a random initial guess, and occasionally diverges
+# from it, returning a large negative `tau` (about one call in 250, for a short series,
+# always close to -7.7e8 for the test series of this package). A characteristic decay time
+# cannot be negative, so the fit is simply repeated when that happens: the failure depends
+# only on the initial guess, so a new attempt succeeds with the same probability as any
+# other. The number of attempts is bounded, and the last value is returned if all of them
+# fail, so that an input for which the fit cannot succeed does not loop indefinitely.
+#
+function _fit_tau(lags, _autocor; max_attempts::Int=10)
+    local tau
+    for _ in 1:max_attempts
+        tau = fitexp(lags, _autocor, c=0.0, u=upper(a=1.1), l=lower(a=0.9)).b
+        tau > 0 && break
+    end
+    return tau
+end
+
 function block_average(
     x_input::AbstractVector{TINPUT};
     by=mean,
@@ -253,7 +274,7 @@ function block_average(
     t95 = 1.96 / sqrt(n_input)
     i95 = findfirst(i -> _autocor[i] <= t95, eachindex(lags))
     isnothing(i95) && (i95 = length(lags))
-    tau = fitexp(lags[1:i95], _autocor[1:i95], c=0.0, u=upper(a=1.1), l=lower(a=0.9)).b
+    tau = _fit_tau(lags[1:i95], _autocor[1:i95])
     tau_int = 1 + 2 * sum(_autocor[i] for i in 2:i95-1; init=0.0)
     n_eff = n / tau_int
     xmean_stderr_neff = std(x) / sqrt(n_eff)
@@ -504,21 +525,24 @@ end # module BlockAverage
     @test b1.xmean ≈ b2.xmean
     @test b3.tau_int ≈ 8 * b2.tau_int rtol=0.05
 
-    # `tau` scales with `dt` just as `tau_int` does, but it is obtained with
-    # `fitexp`, a non-linear fit that starts from a random initial guess: each call
-    # returns a slightly different value (a relative spread of ~0.2% here), and
-    # occasionally one that is far off, from a poor local minimum. Comparing the
-    # `tau` of two independent fits therefore fails once in a few hundred runs,
-    # which is frequent enough to be seen in CI. Repeat the fits up to 5 times and
-    # require only that one attempt agrees: a spurious failure then needs all five
-    # attempts to land on a bad fit, which is negligible, and the tolerance of the
-    # comparison does not have to be loosened to hide a genuine regression.
-    @test any(1:5) do _
-        c1 = block_average(xu; dt=1u"s")
-        c2 = block_average(xu; dt=0.25u"s")
-        c3 = block_average(xu; dt=2u"s")
-        isapprox(c1.tau, 4 * c2.tau; rtol=0.05) &&
-            isapprox(c3.tau, 8 * c2.tau; rtol=0.05)
-    end
+    # `tau` is obtained from a non-linear fit started from a random initial guess, so
+    # it is not reproducible to the last digit between calls, and the rtol below
+    # accommodates that. Divergent fits, which used to return a large negative `tau`
+    # for about one call in 250 and made these comparisons fail intermittently, are
+    # now repeated by `_fit_tau`. What is left is bimodal: `tau` is 12.62 for this
+    # series, with a secondary mode at 12.10 reached by about 0.4% of the fits, so the
+    # largest relative difference between two of them is 0.0435, measured over 4000
+    # pairs. That is bounded, rather than a tail that grows with the number of
+    # samples, but it leaves little room below the rtol of 0.05.
+    @test b1.tau ≈ 4 * b2.tau rtol=0.05
+    @test b3.tau ≈ 8 * b2.tau rtol=0.05
+
+    # `_fit_tau` must never return a non-positive decay time. The underlying fit
+    # diverges on its own about 0.4% of the time, so these 100 calls would catch a
+    # regression that removed the retry about a third of the time on a single job, and
+    # with near certainty across the platforms of the CI matrix. The comparisons of the
+    # printed `tau` above are the other detector, and they run on every job too. More
+    # calls here would raise the odds, but each one costs a fit of its own.
+    @test all(block_average(x).tau > 0 for _ in 1:100)
 
 end
