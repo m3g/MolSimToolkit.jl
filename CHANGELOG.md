@@ -12,8 +12,8 @@ MolSimToolkit.jl Changelog
 
 Version 3.0.2-DEV
 -------------
-- ![BUGFIX][badge-bugfix] `block_average` no longer returns a negative characteristic decay time `tau`. `tau` is obtained with a non-linear fit of a single exponential, started from a random initial guess, and the fit occasionally diverged from it, returning a large negative value for about one call in 250. The fit is now repeated when it returns a non-positive `tau`.
 - ![FEATURE][badge-feature] New `j_couplings` function, computing the ³J(HN,Hα) scalar coupling constants of the residues of a protein or peptide for every frame of a simulation, through a Karplus equation. The coefficients are given as a `KarplusParameters` object, with the sets of the literature collected in `KarplusHNHA`, and user-defined coefficients supported. Glycine residues yield two couplings each, with the branch of the Karplus curve of each Hα assigned from the geometry. The `karplus` function evaluates the equation on its own, for a single torsion angle. `KarplusHNHA` collects nine sets of coefficients: six empirical ones (Pardi 1984, Ludvigsen 1991, Vuister & Bax 1993, Hu & Bax 1997 for both the X-ray and the solution φ angles, and the flavodoxin set) and three static, \"zero-motion\" ones (Brüschweiler & Case 1994, and the two DFT curves of Case et al. 2000). The distinction matters when averaging over a trajectory, since the empirical curves have motional averaging absorbed into their coefficients, and is documented.
+- ![BUGFIX][badge-bugfix] `block_average` no longer returns a negative characteristic decay time `tau`. `tau` is obtained with a non-linear fit of a single exponential, started from a random initial guess, and the fit occasionally diverged from it, returning a large negative value for about one call in 250. The fit is now repeated when it returns a non-positive `tau`.
 
 Version 3.0.1
 -------------
