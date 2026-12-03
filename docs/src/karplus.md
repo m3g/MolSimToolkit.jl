@@ -3,6 +3,11 @@ CollapsedDocStrings = true
 ```
 # [J coupling constants](@id karplus)
 
+!!! warning 
+    This is an experimental feature. The interface and implementation details may change,
+    without releasing a breaking version of the package.
+
+
 The `j_couplings` function computes the ³J(HN,Hα) scalar coupling constants of the
 residues of a protein or peptide, for every frame of a simulation, from the
 backbone angle `φ` and a Karplus equation of the form
@@ -23,9 +28,9 @@ julia> using MolSimToolkit, PDBTools
 
 julia> sim = Simulation("system.pdb", "trajectory.dcd");
 
-julia> atoms = read_pdb("system.pdb", "protein");
+julia> protein = select(get_atoms(sim), "protein");
 
-julia> result = j_couplings(sim, atoms)
+julia> result = j_couplings(sim, protein)
 -------------------------------------------------------------------
 JCouplings: ³J(HN,Hα) coupling constants, in Hz
 -------------------------------------------------------------------
