@@ -207,12 +207,25 @@ julia> sim = Simulation(test_file("protein_tmao.pdb"), test_file("protein_tmao.d
 julia> tmao = select(get_atoms(sim), "resname TMAO");
 
 julia> msd = mean_square_displacement(sim, tmao; natomspermol=14, maxdelta=4, show_progress=false);
+┌ Warning:
+│
+│     Displacements of about half a unit cell vector were found between consecutive frames.
+│
+│     The unwrapping of the coordinates is ambiguous in this case, and the mean square
+│     displacement is likely wrong. This usually means that the frames are too far apart
+│     in time for the molecules considered, or that the coordinates of each molecule are
+│     not contiguous in the trajectory file.
+│
+│     Number of occurrences: 1 (out of 3439 displacements)
+│     Worst case: molecule 95, frame 10, displacement of 0.479 cell vectors
+└
 
 julia> msd[0]
 0.0
 
 julia> msd[4]
 878.552065472022
+
 
 ```
 

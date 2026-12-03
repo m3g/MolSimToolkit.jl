@@ -263,11 +263,11 @@ julia> simulation = Simulation(test_file("popc_membrane.pdb"), test_file("popc_m
 
 julia> rmsd(simulation, "protein and name CA"; show_progress=false)
 5-element Vector{Float64}:
- 0.0
- 2.8388710154609034
+ 1.841719278942209e-15
+ 2.8388710154609025
  2.9776998440690385
  2.4621444212469483
- 3.8035683196100796
+ 3.8035683196100782
 
 julia> rmsd(simulation, "protein and name CA"; reference_frame=:average, show_progress=false)
 5-element Vector{Float64}:

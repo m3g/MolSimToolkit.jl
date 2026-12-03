@@ -7,7 +7,8 @@ import LaTeXStrings # only because Aqua complains: used in the Plotting extensio
 
 # Names and functions shared between different packages (defined in PDBToolsBase) and that
 # are extended here
-import PDBToolsBase: center_of_mass,
+import PDBToolsBase: Atom, 
+                     center_of_mass,
                      distances,
                      coordination_number,
                      wrap,
@@ -33,8 +34,10 @@ using LinearAlgebra: norm, cross, dot, diag
 using Reexport: @reexport
 using ProgressMeter: Progress, next!, @showprogress
 import Statistics: mean
+using Statistics: std
 using Printf: @sprintf, @printf
 
+export Atom
 export wrap, wrap_to_first
 export distances
 export dihedral, dihedrals, average_dihedrals
@@ -82,6 +85,7 @@ include("./miscellaneous_functions/center_of_mass.jl")
 include("./miscellaneous_functions/most_representative_structure.jl")
 include("./secondary_structure/secondary_structure.jl")
 include("./hydrogen_bonds/hydrogen_bonds.jl")
+include("./nmr/karplus.jl")
 
 # Dynamical properties
 include("./time_dependent/occupancy.jl")

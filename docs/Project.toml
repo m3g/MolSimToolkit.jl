@@ -9,6 +9,7 @@ JuMP = "4076af6c-e467-56ae-b986-b466b2749572"
 LazyArtifacts = "4af54fe1-eca0-43a8-85a7-787d91b784e3"
 LiveServer = "16fef848-5104-11e9-1b77-fb7a48bbb589"
 MolSimToolkit = "054db54f-6694-444d-9bbb-e9ecdbfe77be"
+OffsetArrays = "6fe1bfb0-de20-5000-8ca7-80f57d26f881"
 PDBTools = "e29189f1-7114-4dbd-93d0-c5673a921a58"
 PDBToolsBase = "c8914394-62c2-4233-bff1-d1ad7c5159d7"
 Plots = "91a5bcdd-55d7-5caf-9e0b-520d859cae80"
@@ -16,4 +17,6 @@ StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
 
 [sources]
+# Branch of Documenter with the top menu built from the first level of pages
+Documenter = {rev = "top_menu_from_pages", url = "https://github.com/lmiq/Documenter.jl"}
 MolSimToolkit = {path = ".."}
