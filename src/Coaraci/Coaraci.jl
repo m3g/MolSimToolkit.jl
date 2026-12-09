@@ -164,23 +164,29 @@ function simulate(
             end
             print_flush(log, "$irun: running $(task_title(task)) in node $(name(node)) ($(node.running_tasks) in this node)")
             # Launch process that executes the task in the available node
-            t = @spawn begin
-                # Executes the task in the node.
-                run_task_on_node(cluster_type, task_run, name(node), task)
+            t = @spawn try
+                # Executes the task in the node. If the execution fails (for example, if the command
+                # returns a nonzero exit status), report the error, and check if the task finished anyway.
+                try
+                    run_task_on_node(cluster_type, task_run, name(node), task)
+                catch err
+                    print_flush(log, "$irun: error running $(task_title(task)) in node $(name(node)): $(sprint(showerror, err))")
+                end
                 # When the task finishes, report to the log file and return the node to the channel list.
                 if task_finished(task)
                     print_flush(log, "$irun: $(task_title(task)) in node $(name(node)) finished successfully after $(canonicalize(now() - init_time)).")
                 else
                     print_flush(log, "$irun: $(task_title(task)) in node $(name(node)) finished with errors after $(canonicalize(now() - init_time)).")
                 end
-                # Remove node from list of currently used nodes
+            finally
+                # Always return the node and the available task, otherwise the remaining tasks
+                # would wait forever for them
                 @lock lock_nodes begin
                     node.running_tasks -= 1
                     if node.running_tasks == 0
-                        filter!(!=(node), nodes_currently_in_use) 
+                        filter!(!=(node), nodes_currently_in_use)
                     end
                 end
-                # Release available task
                 put!(available_tasks, used_task)
             end
             push!(julia_tasks, t)

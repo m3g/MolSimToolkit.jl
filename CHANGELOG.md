@@ -12,6 +12,7 @@ MolSimToolkit.jl Changelog
 
 Version 3.0.3-DEV
 -------------
+- ![BUGFIX][badge-bugfix] `Coaraci.simulate`: if the command of a task failed (for example, a simulation script returning a nonzero exit status), the node used by the task was never made available again, and the remaining tasks could wait forever for a free node. Now the node is always returned, and the error is reported in the log file.
 
 Version 3.0.2
 -------------

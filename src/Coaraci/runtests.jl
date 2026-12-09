@@ -144,3 +144,24 @@ end
     @test !occursin("nodes released", log)
     pop!(ENV, "CLUSTER_INTERFACE_TEST_FAIL_UPDATE")
 end
+
+@testitem "Failed task commands do not block the remaining tasks" setup=[CoaraciTests] begin
+    ENV["CLUSTER_INTERFACE_TEST"] = "true"
+    # The tasks finish (write their output), but the command fails afterwards, as when
+    # the simulation script returns a nonzero exit status. With 5 nodes, the first 5 tasks
+    # fail, and the remaining 2 can only run if their nodes are returned.
+    function failing_task_run(t::TestTask)
+        task_run(t)
+        t.title in ("F", "G") || run(`false`)
+        return nothing
+    end
+    task_list = [ TestTask("$c", 0.1, tempname()) for c in 'A':'G' ]
+    rm.(getfield.(task_list,:output_file); force=true)
+    t = @async Coaraci.simulate(task_list; task_run=failing_task_run, task_finished, task_title)
+    @test timedwait(() -> istaskdone(t), 30.0) == :ok
+    log = read("coaraci.log", String)
+    @test count("error running", log) == 5
+    @test occursin("running F in node", log)
+    @test occursin("running G in node", log)
+    @test occursin("finished successfully: 7", log)
+end
