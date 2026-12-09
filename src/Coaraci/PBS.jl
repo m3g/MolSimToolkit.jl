@@ -27,6 +27,6 @@ function update_job!(::Type{PBS}, ::AbstractVector{String}, nodes_to_release::Ab
     return nothing
 end
 
-# Command to execute a code in a node in this cluster interface
-run_task_on_node(::Type{PBS}, task_run::Function, node::String, task) = run(`ssh $node $(task_run(task))`)
+# Start the command that executes a task in a node, returning the process (without waiting for it)
+run_task_on_node(::Type{PBS}, task_run::Function, node::String, task) = run(`ssh $node $(task_run(task))`; wait=false)
 

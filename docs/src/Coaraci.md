@@ -201,6 +201,22 @@ and the primary execution host in PBS) is never released, even if no task is run
 releasing it would terminate the job, and with it all running tasks. If the cluster refuses to release 
 the idle nodes, a message is printed to the log file, and the nodes are kept until the end of the job.
 
+If the command of a simulation exits with an error, the error is reported in the log file, and the node is
+used to run the next simulations. A simulation is considered successful if `task_finished` returns `true`, 
+even if its command failed.
+
+A simulation can be finished (`task_finished` returns `true`) while its command does not exit. This happens, 
+for example, if a process started by the simulation script is left running in the node, keeping the `ssh`
+connection open. If the command does not exit `Coaraci.options.close_delay` seconds (default: 30) after 
+the simulation is found to be finished, the connection is closed, which is reported in the log file, and the
+node is used to run the next simulations. Set a longer delay if the simulation script continues running 
+for a long time after creating the file that marks the simulation as finished, for example with:
+
+```julia
+Coaraci.options.close_delay = 3600.0 # seconds
+```
+
+
 ## Example log file
 
 A typical log file will look like:

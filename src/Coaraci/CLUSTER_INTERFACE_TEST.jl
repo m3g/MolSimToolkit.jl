@@ -32,5 +32,5 @@ function update_job!(::Type{CLUSTER_INTERFACE_TEST}, nodes_to_keep::AbstractVect
     return nothing
 end
 
-# Command to execute a code in a node in this cluster interface
-run_task_on_node(::Type{CLUSTER_INTERFACE_TEST}, task_run::Function, node::String, task) = task_run(task)
+# Start the execution of a task, returning the Julia task that executes it (without waiting for it)
+run_task_on_node(::Type{CLUSTER_INTERFACE_TEST}, task_run::Function, node::String, task) = @async task_run(task)
