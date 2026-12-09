@@ -207,7 +207,7 @@ even if its command failed.
 
 A simulation can be finished (`task_finished` returns `true`) while its command does not exit. This happens, 
 for example, if a process started by the simulation script is left running in the node, keeping the `ssh`
-connection open. If the command does not exit `Coaraci.options.close_delay` seconds (default: 300) after 
+connection open. If the command does not exit `Coaraci.options.close_delay` seconds (default: 30) after 
 the simulation is found to be finished, the connection is closed, which is reported in the log file, and the
 node is used to run the next simulations. Set a longer delay if the simulation script continues running 
 for a long time after creating the file that marks the simulation as finished, for example with:

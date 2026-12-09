@@ -36,7 +36,7 @@ import Base: ==
     sleep::Float64 = 0.5
     # time to wait for the command of a task to exit after the task is found to be
     # finished, before closing its connection to the node (s)
-    close_delay::Float64 = 300.0
+    close_delay::Float64 = 30.0
 end
 const options = Options()
 
