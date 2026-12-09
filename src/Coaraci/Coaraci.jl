@@ -34,8 +34,50 @@ import Base: ==
     stdout::Bool = false
     # sleep before checking again for finished tasks (s)
     sleep::Float64 = 0.5
+    # time to wait for the command of a task to exit after the task is found to be
+    # finished, before closing its connection to the node (s)
+    close_delay::Float64 = 300.0
 end
 const options = Options()
+
+# The command of a task, as started by `run_task_on_node`, is a `Process` (a command 
+# executed in a node) or a Julia `Task` (in the interface test).
+is_running(p::Base.Process) = process_running(p)
+is_running(t::Task) = !istaskdone(t)
+close_command!(p::Base.Process) = kill(p)
+close_command!(t::Task) = schedule(t, InterruptException(); error=true)
+function check_command(p::Base.Process)
+    if !success(p)
+        error("command $(p.cmd) failed (exit code: $(p.exitcode), signal: $(p.termsignal))")
+    end
+    return nothing
+end
+check_command(t::Task) = (fetch(t); nothing)
+
+#=
+    wait_command!(process, task; task_finished, on_close)
+
+Waits for the command of the task to exit. If the task is found to be finished, but its command does
+not exit after `options.close_delay` seconds, the command is closed and `on_close()` is called (for example,
+a process left running in the node can keep the ssh connection open, holding the node). Returns `true` if
+the command was closed. If the command exits with an error, an error is thrown.
+
+=#
+function wait_command!(process, task; task_finished, on_close)
+    finished_at = nothing
+    while is_running(process)
+        if isnothing(finished_at)
+            task_finished(task) && (finished_at = time())
+        elseif time() - finished_at > options.close_delay
+            close_command!(process)
+            on_close()
+            return true
+        end
+        sleep(options.sleep)
+    end
+    check_command(process)
+    return false
+end
 
 # Type to name tasks available
 struct AvailableTask end
@@ -168,7 +210,10 @@ function simulate(
                 # Executes the task in the node. If the execution fails (for example, if the command
                 # returns a nonzero exit status), report the error, and check if the task finished anyway.
                 try
-                    run_task_on_node(cluster_type, task_run, name(node), task)
+                    process = run_task_on_node(cluster_type, task_run, name(node), task)
+                    wait_command!(process, task; task_finished, on_close = () -> print_flush(log, 
+                        "$irun: $(task_title(task)) in node $(name(node)) is finished, but its command did not exit after $(options.close_delay) s: connection closed."
+                    ))
                 catch err
                     print_flush(log, "$irun: error running $(task_title(task)) in node $(name(node)): $(sprint(showerror, err))")
                 end

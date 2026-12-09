@@ -165,3 +165,56 @@ end
     @test occursin("running G in node", log)
     @test occursin("finished successfully: 7", log)
 end
+
+@testitem "Finished tasks whose command does not exit" setup=[CoaraciTests] begin
+    ENV["CLUSTER_INTERFACE_TEST"] = "true"
+    close_delay = Coaraci.options.close_delay
+    Coaraci.options.close_delay = 0.3
+    # The tasks finish (write their output), but their command does not exit, as when a process
+    # left running in the node keeps the ssh connection open. With 5 nodes, the remaining 2 tasks 
+    # can only run if the commands of the first 5 are closed.
+    function hanging_task_run(t::TestTask)
+        task_run(t)
+        t.title in ("F", "G") || sleep(100)
+        return nothing
+    end
+    task_list = [ TestTask("$c", 0.1, tempname()) for c in 'A':'G' ]
+    rm.(getfield.(task_list,:output_file); force=true)
+    t = @async Coaraci.simulate(task_list; task_run=hanging_task_run, task_finished, task_title)
+    @test timedwait(() -> istaskdone(t), 30.0) == :ok
+    log = read("coaraci.log", String)
+    @test count("connection closed", log) == 5
+    @test occursin("running F in node", log)
+    @test occursin("finished successfully: 7", log)
+    @test !occursin("error running", log)
+
+    # The command exits within the delay after the task is finished: it is not closed
+    Coaraci.options.close_delay = 5.0
+    slow_exit_task_run(t::TestTask) = (task_run(t); sleep(0.5); nothing)
+    rm.(getfield.(task_list,:output_file); force=true)
+    Coaraci.simulate(task_list; task_run=slow_exit_task_run, task_finished, task_title)
+    log = read("coaraci.log", String)
+    @test !occursin("connection closed", log)
+    @test occursin("finished successfully: 7", log)
+    Coaraci.options.close_delay = close_delay
+end
+
+@testitem "Coaraci commands as processes" setup=[CoaraciTests] begin
+    if !Sys.iswindows()
+        close_delay = Coaraci.options.close_delay
+        Coaraci.options.close_delay = 0.2
+        # Process that does not exit after the task is finished: it is closed
+        p = run(`sleep 30`; wait=false)
+        closed = Ref(false)
+        @test Coaraci.wait_command!(p, nothing; task_finished = _ -> true, on_close = () -> closed[] = true)
+        @test closed[]
+        @test timedwait(() -> !process_running(p), 5.0) == :ok
+        # Process that exits normally, before the task is finished
+        p = run(`true`; wait=false)
+        @test !Coaraci.wait_command!(p, nothing; task_finished = _ -> false, on_close = () -> nothing)
+        # Process that fails
+        p = run(`false`; wait=false)
+        @test_throws ErrorException Coaraci.wait_command!(p, nothing; task_finished = _ -> false, on_close = () -> nothing)
+        Coaraci.options.close_delay = close_delay
+    end
+end

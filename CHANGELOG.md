@@ -13,6 +13,7 @@ MolSimToolkit.jl Changelog
 Version 3.0.3-DEV
 -------------
 - ![BUGFIX][badge-bugfix] `Coaraci.simulate`: if the command of a task failed (for example, a simulation script returning a nonzero exit status), the node used by the task was never made available again, and the remaining tasks could wait forever for a free node. Now the node is always returned, and the error is reported in the log file.
+- ![BUGFIX][badge-bugfix] `Coaraci.simulate`: if a task is finished (`task_finished` returns `true`), but its command does not exit `Coaraci.options.close_delay` seconds (default: 300) later, the connection to the node is closed, the event is reported in the log file, and the node is used for the next tasks. Previously, a process left running in the node (keeping the `ssh` connection open) could hold the node indefinitely, and prevent the remaining tasks from running.
 
 Version 3.0.2
 -------------
