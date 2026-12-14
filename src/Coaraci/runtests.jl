@@ -205,13 +205,13 @@ end
 
 @testitem "Tasks whose command succeeds without finishing" setup=[CoaraciTests] begin
     ENV["CLUSTER_INTERFACE_TEST"] = "true"
-    # The commands run and exit without errors, but no task is ever recognized as finished,
-    # as when `task_finished` does not match what the task script produces. These must be
-    # distinguished in the log from the tasks whose command actually failed.
-    never_finished(t::TestTask) = false
+    # The commands run and exit without errors, but `task_finished` looks for a file that the
+    # task script never creates, exactly as when `finish_file` does not match what the simulation
+    # script produces. These must be distinguished in the log from the tasks whose command failed.
+    marker_not_produced(t::TestTask) = isfile(t.output_file * ".finished")
     task_list = [ TestTask("$c", 0.1, tempname()) for c in 'A':'C' ]
     rm.(getfield.(task_list,:output_file); force=true)
-    Coaraci.simulate(task_list; task_run, task_finished=never_finished, task_title)
+    Coaraci.simulate(task_list; task_run, task_finished=marker_not_produced, task_title)
     log = read("coaraci.log", String)
     @test count(": command exited successfully", log) == 3
     @test count("check task_finished", log) == 3
@@ -225,7 +225,7 @@ end
     # A task whose command fails is reported as an error, and not as a missing marker
     failing_task_run(t::TestTask) = (task_run(t); run(`false`); nothing)
     rm.(getfield.(task_list,:output_file); force=true)
-    Coaraci.simulate(task_list; task_run=failing_task_run, task_finished=never_finished, task_title)
+    Coaraci.simulate(task_list; task_run=failing_task_run, task_finished=marker_not_produced, task_title)
     log = read("coaraci.log", String)
     @test count("error running", log) == 3
     @test count("finished with errors after", log) == 3
