@@ -2,7 +2,7 @@ module Coaraci
 
 import ..MolSimToolkit: version
 import Dates: now, format, canonicalize
-using Base.Threads: @spawn, nthreads
+using Base.Threads: @spawn, nthreads, Atomic, atomic_add!
 
 # Functions that must be defined by the user for the custom simulation type
 function task_run end
@@ -147,6 +147,11 @@ function simulate(
     # List of (Julia) tasks
     julia_tasks = Task[]
 
+    # Number of tasks whose command exited without errors, but which did not finish
+    # (`task_finished` returned `false`): most likely `task_finished` does not recognize
+    # what the task script produces.
+    ntasks_without_marker = Atomic{Int}(0)
+
     # Channels with available execution tasks (nodes * ntasks_per_node 
     available_tasks = Channel{AvailableTask}(length(nodelist) * ntasks_per_node)
     for _ in nodelist
@@ -209,19 +214,27 @@ function simulate(
             t = @spawn try
                 # Executes the task in the node. If the execution fails (for example, if the command
                 # returns a nonzero exit status), report the error, and check if the task finished anyway.
+                command_failed = false
                 try
                     process = run_task_on_node(cluster_type, task_run, name(node), task)
                     wait_command!(process, task; task_finished, on_close = () -> print_flush(log, 
                         "$irun: $(task_title(task)) in node $(name(node)) is finished, but its command did not exit after $(options.close_delay) s: connection closed."
                     ))
                 catch err
+                    command_failed = true
                     print_flush(log, "$irun: error running $(task_title(task)) in node $(name(node)): $(sprint(showerror, err))")
                 end
                 # When the task finishes, report to the log file and return the node to the channel list.
+                # A task that is not finished is reported differently depending on its command having
+                # failed or not: if the command exited without errors, the task script ran to the end,
+                # and what is most likely wrong is `task_finished` itself.
                 if task_finished(task)
                     print_flush(log, "$irun: $(task_title(task)) in node $(name(node)) finished successfully after $(canonicalize(now() - init_time)).")
-                else
+                elseif command_failed
                     print_flush(log, "$irun: $(task_title(task)) in node $(name(node)) finished with errors after $(canonicalize(now() - init_time)).")
+                else
+                    atomic_add!(ntasks_without_marker, 1)
+                    print_flush(log, "$irun: $(task_title(task)) in node $(name(node)): command exited successfully after $(canonicalize(now() - init_time)), but the task is not finished: check task_finished, as the file that marks the task as finished was not produced.")
                 end
             finally
                 # Always return the node and the available task, otherwise the remaining tasks
@@ -267,6 +280,9 @@ function simulate(
         print_flush(log, "finished all tasks:")
         print_flush(log, " - tasks finished successfully: $(sum(task_finished, task_list))")
         print_flush(log, " - tasks finished with errors: $(sum(!task_finished, task_list))")
+        if ntasks_without_marker[] > 0
+            print_flush(log, " - tasks whose command exited successfully but did not finish: $(ntasks_without_marker[])")
+        end
         print_flush(log, "=============================================================")
         print_flush(log, "End Coaraci managed submissions: $(format(now(), "yyyy-mm-dd HH:MM:SS"))")
         print_flush(log, "Total running time: $(canonicalize(now() - init_time))")

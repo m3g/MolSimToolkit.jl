@@ -205,6 +205,33 @@ If the command of a simulation exits with an error, the error is reported in the
 used to run the next simulations. A simulation is considered successful if `task_finished` returns `true`, 
 even if its command failed.
 
+The converse also happens: the command of a simulation exits *without* errors, and yet `task_finished`
+returns `false`. The simulation script then ran to its end, and what is most likely wrong is
+`task_finished` itself, or the file it looks for, which the script never creates. This is reported
+distinctly in the log file,
+
+```bash
+3: 0.5 in node r4n06: command exited successfully after 8 seconds, 905 milliseconds, but the task is not finished: check task_finished, as the file that marks the task as finished was not produced.
+```
+
+and counted in the final report, so that a whole set of simulations failing for this reason is apparent:
+
+```bash
+ - tasks whose command exited successfully but did not finish: 5
+```
+
+Check, in that case, that the file given to `task_finished` is really produced by the simulation script.
+A script that ends with the last `mdrun` of a Gromacs simulation, for example, does not create a
+`completed.txt` file unless it is asked to:
+
+```bash
+# last line of the simulation script
+touch "$simulation_dir/completed.txt"
+```
+
+Using a file that the simulation itself writes, such as the `.gro` file of the last `mdrun`, avoids the
+problem altogether.
+
 A simulation can be finished (`task_finished` returns `true`) while its command does not exit. This happens, 
 for example, if a process started by the simulation script is left running in the node, keeping the `ssh`
 connection open. If the command does not exit `Coaraci.options.close_delay` seconds (default: 30) after 

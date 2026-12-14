@@ -51,6 +51,10 @@ end
     Coaraci.simulate(task_list; task_run, task_finished, task_title)
     @test sum(task_finished, task_list) == 2
     @test occursin("finished with errors: 1", read("coaraci.log", String))
+    # The command of ERR exited without errors: the task is not finished because
+    # `task_finished` does not recognize it as such
+    @test occursin("ERR in node node3: command exited successfully", read("coaraci.log", String))
+    @test occursin("but did not finish: 1", read("coaraci.log", String))
 
     # Two tasks per node
     task_list = [ TestTask("A", 0.1, tempname()), TestTask("B", 0.2, tempname()) ]
@@ -197,6 +201,44 @@ end
     @test !occursin("connection closed", log)
     @test occursin("finished successfully: 7", log)
     Coaraci.options.close_delay = close_delay
+end
+
+@testitem "Tasks whose command succeeds without finishing" setup=[CoaraciTests] begin
+    ENV["CLUSTER_INTERFACE_TEST"] = "true"
+    # The commands run and exit without errors, but `task_finished` looks for a file that the
+    # task script never creates, exactly as when `finish_file` does not match what the simulation
+    # script produces. These must be distinguished in the log from the tasks whose command failed.
+    marker_not_produced(t::TestTask) = isfile(t.output_file * ".finished")
+    task_list = [ TestTask("$c", 0.1, tempname()) for c in 'A':'C' ]
+    rm.(getfield.(task_list,:output_file); force=true)
+    Coaraci.simulate(task_list; task_run, task_finished=marker_not_produced, task_title)
+    log = read("coaraci.log", String)
+    @test count(": command exited successfully", log) == 3
+    @test count("check task_finished", log) == 3
+    @test !occursin("error running", log)
+    @test !occursin("finished with errors after", log)
+    @test occursin("but did not finish: 3", log)
+    @test occursin("finished with errors: 3", log)
+    # The commands did run: their output files were written
+    @test all(isfile, getfield.(task_list,:output_file))
+
+    # A task whose command fails is reported as an error, and not as a missing marker
+    failing_task_run(t::TestTask) = (task_run(t); run(`false`); nothing)
+    rm.(getfield.(task_list,:output_file); force=true)
+    Coaraci.simulate(task_list; task_run=failing_task_run, task_finished=marker_not_produced, task_title)
+    log = read("coaraci.log", String)
+    @test count("error running", log) == 3
+    @test count("finished with errors after", log) == 3
+    @test !occursin(": command exited successfully", log)
+    @test !occursin("but did not finish:", log)
+
+    # Tasks that do finish are not affected
+    rm.(getfield.(task_list,:output_file); force=true)
+    Coaraci.simulate(task_list; task_run, task_finished, task_title)
+    log = read("coaraci.log", String)
+    @test occursin("finished successfully: 3", log)
+    @test !occursin(": command exited successfully", log)
+    @test !occursin("but did not finish:", log)
 end
 
 @testitem "Coaraci commands as processes" setup=[CoaraciTests] begin
