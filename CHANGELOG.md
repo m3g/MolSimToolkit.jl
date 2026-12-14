@@ -10,6 +10,9 @@ MolSimToolkit.jl Changelog
 [badge-fix]: https://img.shields.io/badge/Fix-purple.svg
 [badge-info]: https://img.shields.io/badge/Info-gray.svg
 
+Version 3.0.5-DEV
+-------------
+
 Version 3.0.4
 -------------
 - ![ENHANCEMENT][badge-enhancement] `Coaraci.simulate` distinguishes, in the log file, a task whose command failed from a task whose command exited without errors but which `task_finished` does not recognize as finished. Both were reported as `finished with errors`, which gave no hint that the task script had in fact run to its end, and that what was wrong was the file that marks the task as finished. The new case is reported per task, and counted in the final report of the log file.
