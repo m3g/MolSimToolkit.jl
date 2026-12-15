@@ -1,0 +1,316 @@
+#
+# Replica-exchange Monte-Carlo of structure-based models: a set of simulations
+# of the same model at different temperatures, which periodically attempt to
+# exchange their configurations, so that the replicas at low temperature are fed
+# with conformations equilibrated at high temperature.
+#
+
+"""
+    temperature_ladder(tmin::Real, tmax::Real, nreplicas::Integer)
+
+Geometric ladder of `nreplicas` temperatures between `tmin` and `tmax`, the
+usual choice for replica-exchange simulations, for which the acceptance of the
+exchanges is approximately uniform along the ladder.
+
+## Example
+
+```julia-repl
+julia> temperature_ladder(100, 200, 5)
+5-element Vector{Float64}:
+ 100.0
+ 118.92071150027211
+ 141.4213562373095
+ 168.17928305074294
+ 200.0
+```
+
+"""
+function temperature_ladder(tmin::Real, tmax::Real, nreplicas::Integer)
+    nreplicas >= 2 || throw(ArgumentError("At least two replicas are needed, got $nreplicas"))
+    0 < tmin < tmax || throw(ArgumentError("Expected 0 < tmin < tmax, got tmin=$tmin and tmax=$tmax"))
+    r = (tmax / tmin)^(1 / (nreplicas - 1))
+    return [tmin * r^(i - 1) for i in 1:nreplicas]
+end
+
+"""
+    SBMReplicaExchange(top::SBMTopology, x0::AbstractVector, temperatures; kargs...)
+
+A replica-exchange Monte-Carlo simulation of the structure-based model `top`,
+with one replica at each of the `temperatures`, all starting from the
+configuration `x0`. Run it with [`simulate!`](@ref).
+
+## Keyword arguments
+
+- `nexchange`: number of sweeps between exchange attempts (default: `10`).
+- `parallel`: run the replicas in parallel (default: `true`; requires starting
+  Julia with multiple threads to have any effect).
+- `seed`: seed of the random number generators; each replica is given a
+  different one, derived from it.
+- every keyword argument of [`SBMSimulation`](@ref) (`cosolvent`, `cutoff`,
+  `displacement`, `rotation`, `move_probabilities`, `max_crankshaft`), applied
+  to all replicas.
+
+## Example
+
+```julia-repl
+julia> top = sbm_topology("native.pdb");
+
+julia> x, _ = read_gro("native.gro");
+
+julia> remd = SBMReplicaExchange(top, x, temperature_ladder(100, 250, 8))
+
+julia> trajectories = simulate!(remd; nsweeps=10^4, nequil=10^3)
+```
+
+"""
+struct SBMReplicaExchange{S<:SBMSimulation,R<:Random.AbstractRNG}
+    replicas::Vector{S}
+    temperatures::Vector{Float64}
+    nexchange::Int
+    parallel::Bool
+    rng::R
+    # exchange statistics of each pair of neighboring replicas
+    nattempts::Vector{Int}
+    naccepted::Vector{Int}
+end
+
+function SBMReplicaExchange(
+    top::SBMTopology, x0::AbstractVector, temperatures::AbstractVector{<:Real};
+    nexchange::Integer=10,
+    parallel::Bool=true,
+    seed=nothing,
+    index::SBMIndex=SBMIndex(top),
+    kargs...
+)
+    nreplicas = length(temperatures)
+    nreplicas >= 2 || throw(ArgumentError("At least two replicas are needed, got $nreplicas"))
+    issorted(temperatures) || throw(ArgumentError("The temperatures must be sorted in increasing order."))
+    allunique(temperatures) || throw(ArgumentError("The temperatures must all be different."))
+    base = isnothing(seed) ? rand(Random.RandomDevice(), UInt32) : UInt32(seed)
+    replicas = [
+        SBMSimulation(top, x0; temperature=T, seed=base + UInt32(i), index, kargs...)
+        for (i, T) in enumerate(temperatures)
+    ]
+    return SBMReplicaExchange(
+        replicas, collect(Float64, temperatures), Int(nexchange), parallel,
+        Random.Xoshiro(base), zeros(Int, nreplicas - 1), zeros(Int, nreplicas - 1),
+    )
+end
+
+nreplicas(remd::SBMReplicaExchange) = length(remd.replicas)
+
+"""
+    exchange_ratio(remd::SBMReplicaExchange)
+
+Fraction of the attempted exchanges that were accepted between each pair of
+neighboring replicas.
+
+"""
+function exchange_ratio(remd::SBMReplicaExchange)
+    return [
+        remd.nattempts[i] == 0 ? NaN : remd.naccepted[i] / remd.nattempts[i]
+        for i in eachindex(remd.nattempts)
+    ]
+end
+
+function Base.show(io::IO, ::MIME"text/plain", remd::SBMReplicaExchange)
+    r = exchange_ratio(remd)
+    print(io, chomp("""
+    SBMReplicaExchange with $(nreplicas(remd)) replicas of $(natoms(first(remd.replicas).top)) beads.
+        temperatures: $(round.(remd.temperatures; digits=2))
+        sweeps between exchange attempts: $(remd.nexchange)
+        exchange attempts: $(sum(remd.nattempts))
+        exchange ratios: $(round.(r; digits=3))
+    """))
+end
+
+#
+# Exchange the configurations (and the running energies) of two replicas. The
+# temperatures stay with the replicas, so that each one samples a fixed
+# temperature.
+#
+function _exchange!(a::SBMSimulation, b::SBMSimulation)
+    for i in eachindex(a.x)
+        a.x[i], b.x[i] = b.x[i], a.x[i]
+    end
+    a.energy, b.energy = b.energy, a.energy
+    _exchange_cosolvent!(a, b)
+    return nothing
+end
+
+_exchange_cosolvent!(::SBMSimulation{Nothing}, ::SBMSimulation{Nothing}) = nothing
+
+"""
+    attempt_exchanges!(remd::SBMReplicaExchange, parity::Integer)
+
+Attempts the exchange of the configurations of the pairs of neighboring replicas
+`(i, i+1)` with `i % 2 == parity`, with the replica-exchange criterion
+
+`Δ = (βᵢ - βⱼ)*(Eᵢ - Eⱼ)`, accepted with probability `min(1, exp(Δ))`.
+
+Alternating the parity between calls is what makes every replica able to walk
+along the whole temperature ladder.
+
+"""
+function attempt_exchanges!(remd::SBMReplicaExchange, parity::Integer)
+    for i in 1:nreplicas(remd)-1
+        i % 2 == parity % 2 || continue
+        a = remd.replicas[i]
+        b = remd.replicas[i+1]
+        Δ = (a.β - b.β) * (a.energy - b.energy)
+        remd.nattempts[i] += 1
+        if Δ >= 0 || rand(remd.rng) < exp(Δ)
+            remd.naccepted[i] += 1
+            _exchange!(a, b)
+        end
+    end
+    return remd
+end
+
+# Run `nsweeps` sweeps of every replica, in parallel if requested
+function _sweep_replicas!(remd::SBMReplicaExchange, nsweeps::Integer)
+    if remd.parallel && Threads.nthreads() > 1
+        Threads.@threads for ireplica in eachindex(remd.replicas)
+            sweep!(remd.replicas[ireplica], nsweeps)
+        end
+    else
+        for replica in remd.replicas
+            sweep!(replica, nsweeps)
+        end
+    end
+    return remd
+end
+
+"""
+    simulate!(remd::SBMReplicaExchange;
+        nsweeps=10^4, nequil=0, nsample=10, save_positions=false,
+        adapt=nequil > 0, target_acceptance=0.4, show_progress=false,
+    )
+
+Runs a replica-exchange Monte-Carlo simulation of `nsweeps` sweeps per replica,
+attempting exchanges between neighboring replicas every `remd.nexchange` sweeps,
+and returns a vector of [`SBMTrajectory`](@ref), one per temperature.
+
+The arguments have the same meaning as in the single-temperature
+[`simulate!`](@ref) method. The exchange statistics accumulated during the
+equilibration are reset at the end of it.
+
+"""
+function simulate!(
+    remd::SBMReplicaExchange;
+    nsweeps::Integer=10^4,
+    nequil::Integer=0,
+    nsample::Integer=10,
+    save_positions::Bool=false,
+    adapt::Bool=nequil > 0,
+    target_acceptance::Real=0.4,
+    show_progress::Bool=false,
+)
+    nsample >= 1 || throw(ArgumentError("nsample must be at least 1, got $nsample"))
+    nex = max(1, remd.nexchange)
+    trajectories = [SBMTrajectory(T) for T in remd.temperatures]
+    progress = Progress(nequil + nsweeps; enabled=show_progress, desc="Running SBM REMD: ")
+    parity = 0
+    isweep = 0
+    nadapt = max(1, nequil ÷ 20)
+    # equilibration
+    while isweep < nequil
+        n = min(nex, nequil - isweep)
+        _sweep_replicas!(remd, n)
+        isweep += n
+        attempt_exchanges!(remd, parity)
+        parity += 1
+        if adapt && isweep % nadapt < n
+            for replica in remd.replicas
+                _adapt_moves!(replica, target_acceptance)
+            end
+        end
+        next!(progress, step=n)
+    end
+    fill!(remd.nattempts, 0)
+    fill!(remd.naccepted, 0)
+    for replica in remd.replicas
+        fill!(replica.nattempts, 0)
+        fill!(replica.naccepted, 0)
+    end
+    # production
+    isweep = 0
+    while isweep < nsweeps
+        n = min(nex, nsweeps - isweep)
+        _sweep_replicas!(remd, n)
+        before = isweep
+        isweep += n
+        attempt_exchanges!(remd, parity)
+        parity += 1
+        # sample at every multiple of nsample contained in the interval just run
+        for s in (before+1):isweep
+            s % nsample == 0 || continue
+            for (ireplica, replica) in enumerate(remd.replicas)
+                _sample!(trajectories[ireplica], replica, s, save_positions)
+            end
+        end
+        next!(progress, step=n)
+    end
+    return trajectories
+end
+
+@testitem "SBM replica exchange" begin
+    using MolSimToolkit
+    using MolSimToolkit.StructureBasedModels: total_energy, attempt_exchanges!,
+        nreplicas, exchange_ratio, temperature_ladder
+    using PDBTools
+    using LazyArtifacts
+    using StaticArrays: SVector
+
+    # Temperature ladder
+    t = temperature_ladder(100, 200, 5)
+    @test length(t) == 5
+    @test first(t) ≈ 100.0
+    @test last(t) ≈ 200.0
+    @test all(t[i+1] / t[i] ≈ t[2] / t[1] for i in 1:4) # geometric
+    @test_throws ArgumentError temperature_ladder(100, 200, 1)
+    @test_throws ArgumentError temperature_ladder(200, 100, 5)
+
+    ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
+    top = sbm_topology(ats)
+    x0 = [SVector{3,Float64}(position(at)) for at in ats if name(at) == "CA"]
+
+    # a narrow ladder, so that the energy distributions overlap and the
+    # exchanges are accepted often enough for a short test
+    temperatures = temperature_ladder(140, 170, 4)
+    remd = SBMReplicaExchange(top, x0, temperatures; nexchange=5, parallel=false, seed=11)
+    @test nreplicas(remd) == 4
+    @test all(r.temperature == T for (r, T) in zip(remd.replicas, temperatures))
+    @test occursin("SBMReplicaExchange with 4 replicas", repr(MIME"text/plain"(), remd))
+    @test_throws ArgumentError SBMReplicaExchange(top, x0, [200.0, 100.0])
+    @test_throws ArgumentError SBMReplicaExchange(top, x0, [100.0])
+    @test_throws ArgumentError SBMReplicaExchange(top, x0, [100.0, 100.0])
+
+    trajectories = simulate!(remd; nsweeps=1000, nequil=200, nsample=50)
+    @test length(trajectories) == 4
+    @test all(length(t) == 20 for t in trajectories)
+    @test [t.temperature for t in trajectories] == temperatures
+    # the running energies survived the exchanges
+    @test all(r.energy ≈ total_energy(r) for r in remd.replicas)
+    # exchanges were attempted and some were accepted
+    @test sum(remd.nattempts) > 0
+    @test sum(remd.naccepted) > 0
+    @test all(0 <= r <= 1 for r in exchange_ratio(remd) if !isnan(r))
+    # the ladder is ordered: colder replicas are more native and more compact
+    m(v) = sum(v) / length(v)
+    @test m(first(trajectories).energy) < m(last(trajectories).energy)
+    @test m(first(trajectories).contacts) > m(last(trajectories).contacts)
+
+    # an exchange of two replicas swaps their configurations and energies
+    a, b = remd.replicas[1], remd.replicas[2]
+    xa, xb = copy(a.x), copy(b.x)
+    ea, eb = a.energy, b.energy
+    before = sum(remd.naccepted)
+    attempt_exchanges!(remd, 1)
+    if sum(remd.naccepted) > before
+        @test a.x == xb && b.x == xa
+        @test a.energy == eb && b.energy == ea
+    else
+        @test a.x == xa && b.x == xb
+    end
+end

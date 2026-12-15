@@ -110,6 +110,8 @@ include("./MolecularMinimumDistances/MolecularMinimumDistances.jl")
 include("./gromacs/remd.jl")
 include("./Reweighting/Reweighting.jl")
 @reexport using .Reweighting
+include("./StructureBasedModels/StructureBasedModels.jl")
+@reexport using .StructureBasedModels
 
 # Cluster management
 include("./Coaraci/Coaraci.jl")
