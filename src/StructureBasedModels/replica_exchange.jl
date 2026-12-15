@@ -63,7 +63,7 @@ julia> trajectories = simulate!(remd; nsweeps=10^4, nequil=10^3)
 ```
 
 """
-struct SBMReplicaExchange{S<:SBMSimulation,R<:Random.AbstractRNG}
+struct SBMReplicaExchange{S,R<:Random.AbstractRNG}
     replicas::Vector{S}
     temperatures::Vector{Float64}
     nexchange::Int
@@ -80,6 +80,7 @@ function SBMReplicaExchange(
     parallel::Bool=true,
     seed=nothing,
     index::SBMIndex=SBMIndex(top),
+    sampler=SBMSimulation,
     kargs...
 )
     nreplicas = length(temperatures)
@@ -88,7 +89,7 @@ function SBMReplicaExchange(
     allunique(temperatures) || throw(ArgumentError("The temperatures must all be different."))
     base = isnothing(seed) ? rand(Random.RandomDevice(), UInt32) : UInt32(seed)
     replicas = [
-        SBMSimulation(top, x0; temperature=T, seed=base + UInt32(i), index, kargs...)
+        sampler(top, x0; temperature=T, seed=base + UInt32(i), index, kargs...)
         for (i, T) in enumerate(temperatures)
     ]
     return SBMReplicaExchange(
@@ -129,14 +130,20 @@ end
 # temperatures stay with the replicas, so that each one samples a fixed
 # temperature.
 #
-function _exchange!(a::SBMSimulation, b::SBMSimulation)
+function _exchange!(a, b)
     for i in eachindex(a.x)
         a.x[i], b.x[i] = b.x[i], a.x[i]
     end
     a.energy, b.energy = b.energy, a.energy
     _exchange_cosolvent!(a, b)
+    # the Monte-Carlo sampler keeps no state that depends on the configuration
+    # beyond the energy; the dynamics has to recompute its forces
+    _after_exchange!(a)
+    _after_exchange!(b)
     return nothing
 end
+
+_after_exchange!(::SBMSimulation) = nothing
 
 _exchange_cosolvent!(::SBMSimulation{Nothing}, ::SBMSimulation{Nothing}) = nothing
 
@@ -171,11 +178,11 @@ end
 function _sweep_replicas!(remd::SBMReplicaExchange, nsweeps::Integer)
     if remd.parallel && Threads.nthreads() > 1
         Threads.@threads for ireplica in eachindex(remd.replicas)
-            sweep!(remd.replicas[ireplica], nsweeps)
+            propagate!(remd.replicas[ireplica], nsweeps)
         end
     else
         for replica in remd.replicas
-            sweep!(replica, nsweeps)
+            propagate!(replica, nsweeps)
         end
     end
     return remd
@@ -230,8 +237,7 @@ function simulate!(
     fill!(remd.nattempts, 0)
     fill!(remd.naccepted, 0)
     for replica in remd.replicas
-        fill!(replica.nattempts, 0)
-        fill!(replica.naccepted, 0)
+        _reset_statistics!(replica)
     end
     # production
     isweep = 0

@@ -463,7 +463,14 @@ end
 
 _m(v) = isempty(v) ? NaN : sum(v) / length(v)
 
-function _sample!(traj::SBMTrajectory, sim::SBMSimulation, isweep::Integer, save_positions::Bool)
+# Reset of the acceptance statistics, after equilibration
+function _reset_statistics!(sim::SBMSimulation)
+    fill!(sim.nattempts, 0)
+    fill!(sim.naccepted, 0)
+    return sim
+end
+
+function _sample!(traj::SBMTrajectory, sim, isweep::Integer, save_positions::Bool)
     push!(traj.sweep, isweep)
     push!(traj.energy, sim.energy)
     push!(traj.contacts, fraction_of_native_contacts(sim.top, sim.x))

@@ -453,7 +453,10 @@ end
 cosolvent_reject!(::SBMSimulation{SBMCosolventState}) = nothing
 
 function _exchange_cosolvent!(a::SBMSimulation{SBMCosolventState}, b::SBMSimulation{SBMCosolventState})
-    sa, sb = a.cosolvent, b.cosolvent
+    return _exchange_cosolvent_states!(a.cosolvent, b.cosolvent)
+end
+
+function _exchange_cosolvent_states!(sa::SBMCosolventState, sb::SBMCosolventState)
     for i in eachindex(sa.nbb)
         sa.nbb[i], sb.nbb[i] = sb.nbb[i], sa.nbb[i]
         sa.nsc[i], sb.nsc[i] = sb.nsc[i], sa.nsc[i]

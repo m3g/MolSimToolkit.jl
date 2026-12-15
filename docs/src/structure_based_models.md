@@ -128,6 +128,49 @@ sim = SBMSimulation(top, x; temperature=150.0, seed=1)
 trajectory = simulate!(sim; nsweeps=2000, nequil=500)
 ```
 
+## Molecular dynamics
+
+The same model can be propagated by Langevin dynamics, with analytic forces for
+every term of the potential, including the osmolyte term. The integrator is the
+BAOAB splitting, which among the Langevin splittings has the smallest
+configurational bias at a given time step — the relevant criterion here, since
+nothing in a structure-based model is meant to reproduce real dynamics, only
+the correct Boltzmann distribution.
+
+Lengths are in Å, energies in kJ/mol and masses in amu, so the time unit is
+``\sqrt{\mathrm{amu}\,Å^2/(\mathrm{kJ/mol})} = 0.1`` ps: the default time step
+of `0.005` is 0.5 fs and the default friction of `1.0` is 10 ps⁻¹. These are
+nominal rather than physical times.
+
+The forces are the analytic gradient of [`energy`](@ref) and are pinned to it by
+a finite-difference test, term by term. The Monte-Carlo sampler does not need
+them, so a model may be used without ever evaluating a force.
+
+```@docs
+SBMDynamics
+simulate!(::SBMDynamics)
+step!
+forces
+forces!
+kinetic_energy
+instantaneous_temperature
+```
+
+```@example sbm
+dyn = SBMDynamics(top, x; temperature=150.0, seed=1)
+trajectory = simulate!(dyn; nsteps=20000, nequil=5000, nsample=1000)
+```
+
+!!! note "Which sampler to use"
+    The two samplers reproduce the same equilibrium averages, and at matched
+    processor cost they cross the folding barrier at comparable rates. The
+    Monte-Carlo sampler decorrelates the *global* dimensions of an unfolded
+    chain much faster, because a pivot move changes the radius of gyration in
+    one step whereas the dynamics has to diffuse there; prefer it when the
+    observable of interest is the size or shape of the denatured state. Prefer
+    the dynamics when a continuous trajectory is wanted, or to check that a
+    result does not depend on the sampler.
+
 ## Replica exchange
 
 The folding transition of a structure-based model is sharp, and a single
@@ -148,7 +191,17 @@ trajectories = simulate!(remd; nsweeps=2000, nequil=500)
 [ (t.temperature, sum(t.contacts)/length(t.contacts)) for t in trajectories ]
 ```
 
-The replicas run in parallel if Julia is started with several threads.
+The replicas run in parallel if Julia is started with several threads. Pass
+`sampler=SBMDynamics` to run the ladder with Langevin dynamics instead of Monte
+Carlo; the configurations are exchanged in either case, so each replica keeps a
+continuous trajectory at its own fixed temperature.
+
+```@example sbm
+remd = SBMReplicaExchange(top, x, temperature_ladder(150, 230, 4);
+    sampler=SBMDynamics, nexchange=200, seed=1)
+trajectories = simulate!(remd; nsweeps=20000, nequil=2000, nsample=1000)
+[ (t.temperature, sum(t.contacts)/length(t.contacts)) for t in trajectories ]
+```
 
 ## [Osmolytes: the coarse-grained accessibility model](@id sbm_cosolvents)
 

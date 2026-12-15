@@ -2,9 +2,9 @@
     StructureBasedModels
 
 Simulation of structure-based (Gō-like) models of proteins: generation of the
-model from a native structure, Monte-Carlo and replica-exchange sampling, and
-cosolvent (osmolyte) effects through a coarse-grained accessibility
-approximation to the Tanford transfer model.
+model from a native structure, Monte-Carlo and Langevin-dynamics sampling with
+replica exchange, and cosolvent (osmolyte) effects through a coarse-grained
+accessibility approximation to the Tanford transfer model.
 
 Internally, lengths are in Å, energies in kJ/mol and angles in radians. The
 contact energy scale of the SMOG Cα model, ε = 1 kJ/mol, is preserved, so the
@@ -19,8 +19,8 @@ import PDBTools
 import CellListMap
 import Random
 
-using StaticArrays: SVector
-using LinearAlgebra: norm, dot, cross
+using StaticArrays: SVector, SMatrix, @SMatrix
+using LinearAlgebra: norm, dot, cross, I
 using OrderedCollections: OrderedDict
 using Printf: @printf, @sprintf
 using TestItems: @testitem
@@ -30,7 +30,9 @@ export SBMTopology, SBMBond, SBMAngle, SBMDihedral, SBMContact
 export sbm_topology, native_contacts
 export read_smog_topology, write_smog_topology, read_gro, write_gro
 export energy, energy_components, fraction_of_native_contacts, radius_of_gyration
+export forces, forces!
 export SBMSimulation, SBMTrajectory, simulate!, sweep!, acceptance_ratio
+export SBMDynamics, step!, kinetic_energy, instantaneous_temperature
 export SBMReplicaExchange, temperature_ladder, exchange_ratio
 export SBMAccessibility, SBMAccessibilityParameters, SBMCosolvent
 export accessible_areas, virtual_cb, fit_accessibility, all_atom_areas
@@ -41,6 +43,8 @@ include("./native_contacts.jl")
 include("./energy.jl")
 include("./montecarlo.jl")
 include("./accessibility.jl")
+include("./forces.jl")
+include("./dynamics.jl")
 include("./replica_exchange.jl")
 
 end # module StructureBasedModels
