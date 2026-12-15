@@ -18,10 +18,12 @@ _bond_dedr(b::SBMBond, r) = b.k * (r - b.r0)
 _angle_dedθ(a::SBMAngle, θ) = a.kθ * (θ - a.θ0)
 _dihedral_dedϕ(d::SBMDihedral, ϕ) = d.kϕ * d.n * sin(d.n * (ϕ - d.ϕ0))
 
-function _contact_dedr(c::SBMContact, r)
+# dE/dr of the contact potential of `_contact_energy`, for attractive exponent m
+function _contact_dedr(c::SBMContact, r, m::Integer=10)
     s2 = (c.σ / r)^2
-    s10 = s2^5
-    return (60 * c.ε / r) * (s10 - s10 * s2)
+    sm = s2^(m ÷ 2)
+    s12 = s2^6
+    return (12 * m * c.ε / ((12 - m) * r)) * (sm - s12)
 end
 
 _repulsion_dedr(εnc, σnc, r) = -12 * εnc * (σnc / r)^12 / r
@@ -129,9 +131,9 @@ function forces!(
     for c in top.contacts
         dx = x[c.j] - x[c.i]
         r2 = dot(dx, dx)
-        e += _contact_energy(c, r2)
+        e += _contact_energy(c, r2, top.contact_exponent)
         r = sqrt(r2)
-        g = _contact_dedr(c, r) * (dx / r)
+        g = _contact_dedr(c, r, top.contact_exponent) * (dx / r)
         f[c.i] += g
         f[c.j] -= g
     end

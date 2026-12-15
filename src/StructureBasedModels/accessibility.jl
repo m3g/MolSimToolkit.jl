@@ -44,9 +44,11 @@ Parameters of the coarse-grained accessibility model of [`SBMAccessibility`](@re
 ## Keyword arguments
 
 - `r0_bb`, `r0_sc`: switching distances of the backbone and side-chain burial
-  coordinates, in Å (default: `7.0` and `8.0`).
+  coordinates, in Å (default: `6.0` and `8.0`).
 - `A_bb`, `n0_bb`, `p_bb`: parameters of the backbone accessibility
-  `A*exp(-(n/n0)^p)` (default: `0.870`, `6.25`, `2.75`).
+  `A*exp(-(n/n0)^p)` (default: `1.0`, `3.2061`, `1.3962`). `A_bb` is fixed at
+  one so that the burial → 0 limit is exactly the reference area, which is the
+  boundary condition the reference state imposes; it is not a fitted quantity.
 - `A_sc`, `n0_sc`, `p_sc`: the same, for the side chains (default: `0.800`,
   `10.75`, `2.40`).
 - `cb_offset`: distance of the virtual Cβ site from the Cα bead, in Å (default:
@@ -59,18 +61,33 @@ Parameters of the coarse-grained accessibility model of [`SBMAccessibility`](@re
   to the burial coordinate (default: `2`; the shielding by the immediate
   neighbors is already contained in the reference areas).
 
-The defaults were fitted to the all-atom per-residue areas of a set of folded
-and extended structures, with residual deviations of 10 Å² (backbone) and 19 Å²
-(side chain) per residue. They are the parameters of a deliberately approximate
-model: refit them with [`fit_accessibility`](@ref) for a different set of
-structures or a different coarse-graining.
+The side-chain defaults were fitted to the all-atom per-residue areas of a set
+of folded and extended structures. The backbone defaults were refitted against
+the all-atom ensembles of Pereira & Martínez (*JACS Au* 2025; data at
+[10.5281/zenodo.17155227](https://doi.org/10.5281/zenodo.17155227)): 1100
+PULCHRA reconstructions of BdpA and 600 of SH3, spanning the whole folding
+landscape, pooled, which removed a systematic 14-26 % overestimate of the total
+backbone area that the earlier fit carried.
+
+Residual per-residue deviations are about 10 Å² (backbone) and 21 Å² (side
+chain). Per-residue *backbone* exposure correlates with the true area only to
+r ≈ 0.7, and no form tried here does better: neither an added floor nor the
+local Cα pseudo-dihedral improves it, so this is a limit of what a Cα trace
+carries about backbone exposure. The *total* area over a conformation is
+reproduced far better than that figure suggests, to about 2 % with no systematic
+bias, because the per-residue errors are largely uncorrelated and cancel in the
+sum; it is the total that enters a transfer free energy.
+
+They are the parameters of a deliberately approximate model: refit them with
+[`fit_accessibility`](@ref) for a different set of structures or a different
+coarse-graining.
 
 """
 Base.@kwdef struct SBMAccessibilityParameters
-    r0_bb::Float64 = 7.0
-    A_bb::Float64 = 0.870
-    n0_bb::Float64 = 6.25
-    p_bb::Float64 = 2.75
+    r0_bb::Float64 = 6.0
+    A_bb::Float64 = 1.0
+    n0_bb::Float64 = 3.2061
+    p_bb::Float64 = 1.3962
     r0_sc::Float64 = 8.0
     A_sc::Float64 = 0.800
     n0_sc::Float64 = 10.75

@@ -33,10 +33,22 @@ _bond_energy(b::SBMBond, r) = (b.k / 2) * (r - b.r0)^2
 _angle_energy(a::SBMAngle, θ) = (a.kθ / 2) * (θ - a.θ0)^2
 _dihedral_energy(d::SBMDihedral, ϕ) = d.kϕ * (1 - cos(d.n * (ϕ - d.ϕ0)))
 
-function _contact_energy(c::SBMContact, r2)
+#
+# Native contact with its minimum of depth ε at σ, for a repulsive exponent of
+# 12 and an attractive exponent m:
+#
+#   E = ε [ (m/(12-m)) (σ/r)^12 - (12/(12-m)) (σ/r)^m ]
+#
+# which for m = 10 is the SMOG form ε[5(σ/r)^12 - 6(σ/r)^10] and for m = 6 the
+# Lennard-Jones form ε[(σ/r)^12 - 2(σ/r)^6].
+#
+function _contact_energy(c::SBMContact, r2, m::Integer=10)
     s2 = (c.σ^2) / r2
-    s10 = s2^5
-    return c.ε * (5 * s10 * s2 - 6 * s10)
+    sm = s2^(m ÷ 2)
+    s12 = s2^6
+    a = m / (12 - m)
+    b = 12 / (12 - m)
+    return c.ε * (a * s12 - b * sm)
 end
 
 _repulsion_energy(εnc, σnc, r2) = εnc * ((σnc^2 / r2)^6)
@@ -90,7 +102,7 @@ function energy_components(
     econtacts = 0.0
     for c in top.contacts
         dx = x[c.j] - x[c.i]
-        econtacts += _contact_energy(c, dot(dx, dx))
+        econtacts += _contact_energy(c, dot(dx, dx), top.contact_exponent)
     end
     erep = _repulsion(top, x, index, cutoff)
     return (
@@ -167,7 +179,7 @@ function bead_energy(
     for ic in index.contacts[i]
         c = top.contacts[ic]
         dx = x[c.j] - x[c.i]
-        e += _contact_energy(c, dot(dx, dx))
+        e += _contact_energy(c, dot(dx, dx), top.contact_exponent)
     end
     # non-native repulsion of bead i with all the others
     exc = index.excluded[i]

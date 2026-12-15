@@ -27,7 +27,7 @@ using TestItems: @testitem
 using ProgressMeter: Progress, next!
 
 export SBMTopology, SBMBond, SBMAngle, SBMDihedral, SBMContact
-export sbm_topology, native_contacts
+export sbm_topology, native_contacts, contact_form
 export read_smog_topology, write_smog_topology, read_gro, write_gro
 export energy, energy_components, fraction_of_native_contacts, radius_of_gyration
 export forces, forces!

@@ -217,7 +217,7 @@ function boundary_energy(sim::SBMSimulation)
             c = top.contacts[ic]
             inmoved[c.i] == inmoved[c.j] && continue
             dx = x[c.j] - x[c.i]
-            e += _contact_energy(c, dot(dx, dx))
+            e += _contact_energy(c, dot(dx, dx), top.contact_exponent)
         end
         # angles and dihedrals may have more than one bead in the moved set
         for ia in index.angles[i]
