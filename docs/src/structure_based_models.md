@@ -248,6 +248,70 @@ exchange_ratio(remd)
 Since `restart=true` starts from the beginning when the file is not there yet,
 one script serves both the first launch and every continuation of it.
 
+### Running on a GPU
+
+A 69-bead model uses about 1.5% of a modern GPU, so running one replica per
+kernel launch is pure launch latency. What pays is batching: every replica of
+every condition becomes one CUDA thread block, and all of them advance their own
+Markov chain inside a single kernel. The sequential dependency of a Metropolis
+chain is *within* a chain, so independent chains batch without approximating
+anything.
+
+Load CUDA.jl and build a batch from the replica-exchange objects you would
+otherwise have run one per process:
+
+```julia
+using MolSimToolkit, CUDA
+
+remds = [SBMReplicaExchange(top, x0, ladder; nexchange=10, cosolvent=c)
+         for c in conditions]
+batch = sbm_gpu_batch(remds)
+trajs = simulate!(batch; nsweeps=10^6, nequil=10^5, nsample=200)
+```
+
+`trajs[i][k]` is the trajectory of replica `k` of condition `i`, an ordinary
+[`SBMTrajectory`](@ref). On return the final state of every replica has been
+written back into the `SBMSimulation` objects of `remds`, so
+[`write_checkpoint`](@ref) and every analysis function work unchanged.
+
+The ladders must share one topology, one `nexchange`, one move mix and one set
+of accessibility parameters; they may differ in temperature, in cosolvent
+identity and concentration, and in starting configuration. Put conditions
+without a cosolvent in a batch of their own: mixing them with cosolvent
+conditions is correct, but the burial term is then computed for them too and
+simply multiplied by zero.
+
+#### Precision
+
+The default working precision is `Float32`, and that is the reason to use a GPU
+at all: consumer cards run double precision at 1/64 of the single-precision
+rate, and in `Float64` a batched kernel is *slower* than a many-core CPU on a
+model this small.
+
+Accuracy is not left to single precision, though. [`resync!`](@ref) recomputes
+the virtual Cβ positions, both burial coordinates and the total energy exactly,
+in `Float64`, from the coordinates alone; [`simulate!`](@ref) calls it before
+every exchange attempt. No derived quantity is therefore carried for more than
+`nexchange` sweeps, and the exchange criterion is always evaluated on an exact
+energy. The cosolvent energy change of a trial move is also accumulated as a sum
+of per-bead differences rather than as the difference of two totals of order
+10³ kJ/mol, which is what keeps the Metropolis test out of cancellation error.
+
+Pass `precision=Float64` to check a result; expect it to run far slower -- on a
+consumer card, about fifteen times.
+
+The exact recomputation costs about 4% of the run time at `nexchange=10`. If you
+need that back, `simulate!(batch; resync_every=n)` resyncs every `n`th exchange
+interval instead and lets the intervening exchanges use the accumulated energy;
+the measured drift of that energy is about 10⁻⁴ kJ/mol per exchange interval,
+four orders of magnitude below kT, so modest values of `n` are safe.
+
+```@docs
+sbm_gpu_batch
+resync!
+gpu_available
+```
+
 ## [Osmolytes: the coarse-grained accessibility model](@id sbm_cosolvents)
 
 The Tanford transfer model, as implemented in
