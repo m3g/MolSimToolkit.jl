@@ -192,6 +192,7 @@ end
     simulate!(remd::SBMReplicaExchange;
         nsweeps=10^4, nequil=0, nsample=10, save_positions=false,
         adapt=nequil > 0, target_acceptance=0.4, show_progress=false,
+        checkpoint=nothing, checkpoint_every=0, restart=false,
     )
 
 Runs a replica-exchange Monte-Carlo simulation of `nsweeps` sweeps per replica,
@@ -201,6 +202,24 @@ and returns a vector of [`SBMTrajectory`](@ref), one per temperature.
 The arguments have the same meaning as in the single-temperature
 [`simulate!`](@ref) method. The exchange statistics accumulated during the
 equilibration are reset at the end of it.
+
+## Checkpointing
+
+Pass `checkpoint` a file name and `checkpoint_every` a number of sweeps to save
+the state of the run as it goes, with [`write_checkpoint`](@ref). A checkpoint
+is also written when the production ends. The equilibration is not checkpointed.
+
+With `restart=true`, and if that file exists, the state is read back with
+[`read_checkpoint!`](@ref), the equilibration is skipped, and the run continues
+from the sweep at which the checkpoint was taken until `nsweeps` is reached.
+The returned trajectories then hold only the samples taken after the restart:
+the ones from before it are in whatever the first run did with them. A run long
+enough to be worth restarting is usually better written to disk as it goes, with
+a loop over [`attempt_exchanges!`](@ref), than accumulated in memory here.
+
+If `restart=true` and the file does not exist, the run starts from the
+beginning, equilibration included, which is what makes a single script usable
+both for the first launch and for every continuation of it.
 
 """
 function simulate!(
@@ -212,35 +231,54 @@ function simulate!(
     adapt::Bool=nequil > 0,
     target_acceptance::Real=0.4,
     show_progress::Bool=false,
+    checkpoint::Union{Nothing,AbstractString}=nothing,
+    checkpoint_every::Integer=0,
+    restart::Bool=false,
 )
     nsample >= 1 || throw(ArgumentError("nsample must be at least 1, got $nsample"))
+    checkpoint_every >= 0 || throw(ArgumentError("checkpoint_every must not be negative, got $checkpoint_every"))
+    if restart && isnothing(checkpoint)
+        throw(ArgumentError("restart=true needs a checkpoint file name in `checkpoint`."))
+    end
     nex = max(1, remd.nexchange)
     trajectories = [SBMTrajectory(T) for T in remd.temperatures]
-    progress = Progress(nequil + nsweeps; enabled=show_progress, desc="Running SBM REMD: ")
     parity = 0
     isweep = 0
-    nadapt = max(1, nequil ÷ 20)
-    # equilibration
-    while isweep < nequil
-        n = min(nex, nequil - isweep)
-        _sweep_replicas!(remd, n)
-        isweep += n
-        attempt_exchanges!(remd, parity)
-        parity += 1
-        if adapt && isweep % nadapt < n
-            for replica in remd.replicas
-                _adapt_moves!(replica, target_acceptance)
-            end
-        end
-        next!(progress, step=n)
+    resuming = restart && isfile(checkpoint)
+    if resuming
+        info = read_checkpoint!(remd, checkpoint)
+        isweep = info.sweep
+        parity = info.parity
+        isweep < nsweeps || return trajectories   # it had already finished
     end
-    fill!(remd.nattempts, 0)
-    fill!(remd.naccepted, 0)
-    for replica in remd.replicas
-        _reset_statistics!(replica)
+    progress = Progress((resuming ? 0 : nequil) + nsweeps - isweep;
+        enabled=show_progress, desc="Running SBM REMD: ")
+    nadapt = max(1, nequil ÷ 20)
+    # equilibration: skipped on a restart, since the state read back is already
+    # equilibrated and carries the adapted move sizes
+    if !resuming
+        iequil = 0
+        while iequil < nequil
+            n = min(nex, nequil - iequil)
+            _sweep_replicas!(remd, n)
+            iequil += n
+            attempt_exchanges!(remd, parity)
+            parity += 1
+            if adapt && iequil % nadapt < n
+                for replica in remd.replicas
+                    _adapt_moves!(replica, target_acceptance)
+                end
+            end
+            next!(progress, step=n)
+        end
+        fill!(remd.nattempts, 0)
+        fill!(remd.naccepted, 0)
+        for replica in remd.replicas
+            _reset_statistics!(replica)
+        end
     end
     # production
-    isweep = 0
+    last_checkpoint = isweep
     while isweep < nsweeps
         n = min(nex, nsweeps - isweep)
         _sweep_replicas!(remd, n)
@@ -255,7 +293,14 @@ function simulate!(
                 _sample!(trajectories[ireplica], replica, s, save_positions)
             end
         end
+        if !isnothing(checkpoint) && checkpoint_every > 0 && isweep - last_checkpoint >= checkpoint_every
+            write_checkpoint(checkpoint, remd; sweep=isweep, parity)
+            last_checkpoint = isweep
+        end
         next!(progress, step=n)
+    end
+    if !isnothing(checkpoint) && isweep > last_checkpoint
+        write_checkpoint(checkpoint, remd; sweep=isweep, parity)
     end
     return trajectories
 end

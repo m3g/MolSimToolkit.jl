@@ -34,6 +34,7 @@ export forces, forces!
 export SBMSimulation, SBMTrajectory, simulate!, sweep!, acceptance_ratio
 export SBMDynamics, step!, kinetic_energy, instantaneous_temperature
 export SBMReplicaExchange, temperature_ladder, exchange_ratio
+export write_checkpoint, read_checkpoint!
 export SBMAccessibility, SBMAccessibilityParameters, SBMCosolvent
 export accessible_areas, virtual_cb, fit_accessibility, all_atom_areas
 
@@ -46,5 +47,6 @@ include("./accessibility.jl")
 include("./forces.jl")
 include("./dynamics.jl")
 include("./replica_exchange.jl")
+include("./checkpoint.jl")
 
 end # module StructureBasedModels

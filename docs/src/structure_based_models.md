@@ -203,6 +203,51 @@ trajectories = simulate!(remd; nsweeps=20000, nequil=2000, nsample=1000)
 [ (t.temperature, sum(t.contacts)/length(t.contacts)) for t in trajectories ]
 ```
 
+### Checkpoints and restarts
+
+A production run can take a day or more, and a crash, a reboot or a queue limit
+should not cost all of it. [`write_checkpoint`](@ref) saves the complete mutable
+state of a simulation — configurations, velocities, the state of every random
+number generator, the adapted Monte-Carlo move sizes, the running energies and
+the acceptance statistics — and [`read_checkpoint!`](@ref) restores it into a
+simulation built in the same way. Continuing from a checkpoint reproduces the
+uninterrupted trajectory exactly.
+
+What is saved is the state, not the model: the topology, the temperature ladder
+and the settings are not in the file, and must be rebuilt by the caller. Those
+that can be checked are (the number of replicas and of beads, the sampler, the
+ladder, the presence of a cosolvent) and a mismatch is an error; the contact map
+and the identity and concentration of the cosolvent cannot be, so a checkpoint
+read into a different Hamiltonian would silently continue under it.
+
+```@docs
+write_checkpoint
+read_checkpoint!
+```
+
+`simulate!` takes care of both ends for a replica exchange. Here a run is
+checkpointed every 200 sweeps:
+
+```@example sbm
+ckp = joinpath(mktempdir(), "remd.ckp")
+ladder() = SBMReplicaExchange(top, x, temperature_ladder(150, 230, 4); seed=1)
+simulate!(ladder(); nsweeps=1000, nequil=200, checkpoint=ckp, checkpoint_every=200)
+nothing # hide
+```
+
+and here it is continued, in what would be a new session after a crash, by a
+fresh object that knows nothing of the first run. The equilibration is skipped,
+because the state read back is already equilibrated:
+
+```@example sbm
+remd = ladder()
+simulate!(remd; nsweeps=2000, nequil=200, checkpoint=ckp, restart=true)
+exchange_ratio(remd)
+```
+
+Since `restart=true` starts from the beginning when the file is not there yet,
+one script serves both the first launch and every continuation of it.
+
 ## [Osmolytes: the coarse-grained accessibility model](@id sbm_cosolvents)
 
 The Tanford transfer model, as implemented in
