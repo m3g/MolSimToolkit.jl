@@ -193,11 +193,14 @@ end
 # the beads i-1, i and i+1. Returns `(Jprev, Jself, Jnext)`; for a terminal or
 # degenerate bead the site is the bead itself and only `Jself` is the identity.
 #
-function _cb_jacobians(x::AbstractVector, i::Integer, params::SBMAccessibilityParameters)
+_cb_jacobians(x::AbstractVector, i::Integer, params::SBMAccessibilityParameters) =
+    _cb_jacobians(x, i, params.cb_offset, params.cb_bisector, params.cb_normal)
+
+function _cb_jacobians(x::AbstractVector, i::Integer, Lcb::Real, wd::Real, wa::Real)
     Id = SMatrix{3,3,Float64}(I)
     Z = zero(SMatrix{3,3,Float64})
     n = length(x)
-    (i == 1 || i == n) && return (Z, Id, Z)
+    (i == 1 || i == n || Lcb <= 0) && return (Z, Id, Z)
     b = SVector{3,Float64}(x[i] - x[i-1])
     c = SVector{3,Float64}(x[i+1] - x[i])
     a = cross(b, c)
@@ -205,7 +208,7 @@ function _cb_jacobians(x::AbstractVector, i::Integer, params::SBMAccessibilityPa
     na = norm(a)
     nd = norm(d)
     (na < 1e-8 || nd < 1e-8) && return (Z, Id, Z)
-    u = params.cb_bisector * (d / nd) + params.cb_normal * (a / na)
+    u = wd * (d / nd) + wa * (a / na)
     nu = norm(u)
     nu < 1e-8 && return (Z, Id, Z)
     # d = 2x_i - x_{i-1} - x_{i+1}
@@ -220,12 +223,11 @@ function _cb_jacobians(x::AbstractVector, i::Integer, params::SBMAccessibilityPa
     da_next = cpb
     Nd = _normalize_jacobian(d)
     Na = _normalize_jacobian(a)
-    du_prev = params.cb_bisector * (Nd * dd_prev) + params.cb_normal * (Na * da_prev)
-    du_self = params.cb_bisector * (Nd * dd_self) + params.cb_normal * (Na * da_self)
-    du_next = params.cb_bisector * (Nd * dd_next) + params.cb_normal * (Na * da_next)
+    du_prev = wd * (Nd * dd_prev) + wa * (Na * da_prev)
+    du_self = wd * (Nd * dd_self) + wa * (Na * da_self)
+    du_next = wd * (Nd * dd_next) + wa * (Na * da_next)
     Nu = _normalize_jacobian(u)
-    L = params.cb_offset
-    return (L * (Nu * du_prev), Id + L * (Nu * du_self), L * (Nu * du_next))
+    return (Lcb * (Nu * du_prev), Id + Lcb * (Nu * du_self), Lcb * (Nu * du_next))
 end
 
 # Derivative of the switching function with respect to the distance
@@ -256,15 +258,18 @@ function cosolvent_forces!(
     p = s.acc.params
     n = length(x)
     mind = p.min_sequence_distance
-    burial!(s.nbb, s.nsc, s.cb, x, p)
+    mins = p.min_sequence_distance_sc
+    burial!(s.nbb, s.nsc, s.cb, x, s.acc)
     e = _cosolvent_energy(s)
     # dE/dn of each bead
     gbb = s.nbb_trial  # reuse scratch
     gsc = s.nsc_trial
     for i in 1:n
-        gbb[i] = s.cbb[i] * s.acc.bbref[i] * _accessibility_dn(s.nbb[i], p.A_bb, p.n0_bb, p.p_bb)
+        gbb[i] = s.cbb[i] * s.acc.bbref[i] *
+                 _accessibility_dn(s.nbb[i], s.acc.Abb[i], s.acc.n0bb[i], s.acc.pbb[i])
         gsc[i] = s.acc.isgly[i] ? 0.0 :
-                 s.csc[i] * s.acc.scref[i] * _accessibility_dn(s.nsc[i], p.A_sc, p.n0_sc, p.p_sc)
+                 s.csc[i] * s.acc.scref[i] *
+                 _accessibility_dn(s.nsc[i], s.acc.Asc[i], s.acc.n0sc[i], s.acc.psc[i])
     end
     # backbone: symmetric pair term, both ends feel (gbb[i] + gbb[j])
     for i in 1:n
@@ -285,14 +290,14 @@ function cosolvent_forces!(
         cbi = s.cb[i]
         dEdcb = zero(SVector{3,Float64})
         for j in 1:n
-            abs(i - j) < mind && continue
+            abs(i - j) < mins && continue
             dx = cbi - SVector{3,Float64}(x[j])
             r = norm(dx)
-            g = gsc[i] * _switch_dr(r, p.r0_sc) * (dx / r)
+            g = gsc[i] * _switch_dr(r, s.acc.r0sc[i]) * (dx / r)
             dEdcb += g
             f[j] += g
         end
-        Jprev, Jself, Jnext = _cb_jacobians(x, i, p)
+        Jprev, Jself, Jnext = _cb_jacobians(x, i, s.acc.cbL[i], s.acc.cbwd[i], s.acc.cbwa[i])
         f[i] -= Jself' * dEdcb
         if 1 < i < n
             f[i-1] -= Jprev' * dEdcb

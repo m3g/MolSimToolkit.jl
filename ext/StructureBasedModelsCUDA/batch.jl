@@ -29,7 +29,13 @@ mutable struct SBMCUDABatch{T,R}
     const CB::CUDA.CuVector{T}
     const NBB::CUDA.CuVector{T}
     const NSC::CUDA.CuVector{T}
-    const ENE::CUDA.CuVector{T}
+    # The running energy is kept in double precision even when the sampler runs
+    # in Float32. It is one scalar per replica, so it costs nothing, and it is
+    # accumulated over every accepted move: at a total energy of ~10^3 kJ/mol a
+    # Float32 accumulator rounds each addition to ~10^-4 kJ/mol, which random
+    # walks to a noticeable fraction of kT over an exchange interval. The heavy
+    # per-move arithmetic stays in T.
+    const ENE::CUDA.CuVector{Float64}
     const ETOT::CUDA.CuVector{Float64}
     const BETA::CUDA.CuVector{T}
     const DISP::CUDA.CuVector{T}
@@ -196,7 +202,7 @@ function SBM.sbm_gpu_batch(
         CUDA.CuArray(cbbh), CUDA.CuArray(csch),
         CUDA.CuArray(Xh), CUDA.zeros(T, 3 * nb * nrep),
         CUDA.zeros(T, nb * nrep), CUDA.zeros(T, nb * nrep),
-        CUDA.zeros(T, nrep), CUDA.zeros(Float64, nrep),
+        CUDA.zeros(Float64, nrep), CUDA.zeros(Float64, nrep),
         CUDA.CuArray(BETAh), CUDA.CuArray(DISPh), CUDA.CuArray(ROTh),
         CUDA.CuArray(RNGh), CUDA.CuArray(RNG2h),
         CUDA.zeros(Int32, 3 * nrep), CUDA.zeros(Int32, 3 * nrep),

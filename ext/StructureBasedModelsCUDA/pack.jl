@@ -37,6 +37,9 @@ struct SBMLayout
     odphi::Int32; odkk::Int32
     ocsig2::Int32; oceps::Int32
     obbref::Int32; oscref::Int32
+    oAbb::Int32; on0bb::Int32; opbb::Int32
+    oAsc::Int32; on0sc::Int32; opsc::Int32
+    ocbL::Int32; ocbwd::Int32; ocbwa::Int32; or0sc2::Int32
 end
 
 #
@@ -51,19 +54,15 @@ struct SBMPhys{T}
     cm::Int32
     ca::T
     cb::T
-    # accessibility / burial
+    # accessibility / burial. A, n0 and p are not here: they are per-bead, in
+    # the float block (L.oAbb and the rest), because they vary by residue type
     r0bb2::T
-    Abb::T
-    n0bb::T
-    pbb::T
     r0sc2::T
-    Asc::T
-    n0sc::T
-    psc::T
     cboff::T
     cbbis::T
     cbnor::T
-    mind::Int32
+    mind::Int32        # backbone: its reference already holds the i+-1 backbones
+    mins::Int32        # side chain: its reference is an isolated residue
     # Monte-Carlo move mix: cumulative probabilities of displacement and
     # crankshaft, so a single uniform deviate selects the move
     p1::T
@@ -79,10 +78,9 @@ function SBMPhys{T}(top::SBM.SBMTopology, cutoff::Real, p::NTuple{3}, maxcs::Int
     return SBMPhys{T}(
         T(top.εnc), T(top.σnc^2), isinf(cutoff) ? T(Inf) : T(cutoff^2),
         Int32(m), T(m / (12 - m)), T(12 / (12 - m)),
-        T(pa.r0_bb^2), T(pa.A_bb), T(pa.n0_bb), T(pa.p_bb),
-        T(pa.r0_sc^2), T(pa.A_sc), T(pa.n0_sc), T(pa.p_sc),
+        T(pa.r0_bb^2), T(pa.r0_sc^2),
         T(pa.cb_offset), T(pa.cb_bisector), T(pa.cb_normal),
-        Int32(pa.min_sequence_distance),
+        Int32(pa.min_sequence_distance), Int32(pa.min_sequence_distance_sc),
         T(p[1]), T(p[1] + p[2]), Int32(maxcs), hascos,
     )
 end
@@ -144,6 +142,19 @@ function pack_topology(::Type{T}, top::SBM.SBMTopology, index::SBM.SBMIndex,
     oceps = push_block!(F, T[c.ε for c in top.contacts])
     obbref = push_block!(F, T[acc === nothing ? 0 : acc.bbref[i] for i in 1:nb])
     oscref = push_block!(F, T[acc === nothing ? 0 : acc.scref[i] for i in 1:nb])
+    # per-bead accessibility parameters: the residue-type-resolved model is
+    # carried as data, so the kernels have one code path for both models
+    oAbb = push_block!(F, T[acc === nothing ? 1 : acc.Abb[i] for i in 1:nb])
+    on0bb = push_block!(F, T[acc === nothing ? 1 : acc.n0bb[i] for i in 1:nb])
+    opbb = push_block!(F, T[acc === nothing ? 1 : acc.pbb[i] for i in 1:nb])
+    oAsc = push_block!(F, T[acc === nothing ? 1 : acc.Asc[i] for i in 1:nb])
+    on0sc = push_block!(F, T[acc === nothing ? 1 : acc.n0sc[i] for i in 1:nb])
+    opsc = push_block!(F, T[acc === nothing ? 1 : acc.psc[i] for i in 1:nb])
+    # measured side-chain geometry of each bead
+    ocbL = push_block!(F, T[acc === nothing ? 0 : acc.cbL[i] for i in 1:nb])
+    ocbwd = push_block!(F, T[acc === nothing ? 1 : acc.cbwd[i] for i in 1:nb])
+    ocbwa = push_block!(F, T[acc === nothing ? 0 : acc.cbwa[i] for i in 1:nb])
+    or0sc2 = push_block!(F, T[acc === nothing ? 1 : acc.r0sc[i]^2 for i in 1:nb])
 
     # exclusion bitmask, one row of `nw` words per bead
     mask = zeros(UInt32, nw * nb)
@@ -158,6 +169,8 @@ function pack_topology(::Type{T}, top::SBM.SBMTopology, index::SBM.SBMIndex,
         obi, obj, oai, oaj, oak, odi, odj, odk, odl, odn, oci, ocj,
         oblist, oalist, odlist, oclist, oisgly,
         obr0, obk, oat0, oakk, odphi, odkk, ocsig2, oceps, obbref, oscref,
+        oAbb, on0bb, opbb, oAsc, on0sc, opsc,
+        ocbL, ocbwd, ocbwa, or0sc2,
     )
     return layout, I, F, mask
 end

@@ -137,7 +137,7 @@ function writeback!(b::SBMCUDABatch{T}) where {T}
             end
             if s.cosolvent !== nothing
                 c = s.cosolvent
-                SBM.burial!(c.nbb, c.nsc, c.cb, s.x, c.acc.params)
+                SBM.burial!(c.nbb, c.nsc, c.cb, s.x, c.acc)
                 c.energy = SBM._cosolvent_energy(c)
             end
             s.energy = SBM.total_energy(s)

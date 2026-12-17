@@ -44,22 +44,44 @@ Parameters of the coarse-grained accessibility model of [`SBMAccessibility`](@re
 ## Keyword arguments
 
 - `r0_bb`, `r0_sc`: switching distances of the backbone and side-chain burial
-  coordinates, in Å (default: `6.0` and `8.0`).
+  coordinates, in Å (default: `4.0` and `7.2`). These are chosen so that the
+  burial coordinate is transferable: residues sharing a value of it have the
+  same accessible area whether they sit in a folded domain or in an isolated
+  fragment. The switching function has no cutoff, so a longer `r0` lets a large
+  structure accumulate a background of distant terms that occlude nothing, and
+  at matched burial a fragment then appears 20% less accessible than it is.
 - `A_bb`, `n0_bb`, `p_bb`: parameters of the backbone accessibility
-  `A*exp(-(n/n0)^p)` (default: `1.0`, `3.2061`, `1.3962`). `A_bb` is fixed at
-  one so that the burial → 0 limit is exactly the reference area, which is the
-  boundary condition the reference state imposes; it is not a fitted quantity.
-- `A_sc`, `n0_sc`, `p_sc`: the same, for the side chains (default: `0.800`,
-  `10.75`, `2.40`).
+  `A*exp(-(n/n0)^p)` (default: `0.905`, `0.600`, `1.500`).
+- `A_sc`, `n0_sc`, `p_sc`: the same, for the side chains (default: `0.959`,
+  `7.950`, `1.700`).
+- `pertype`: use the residue-type-resolved parameters of
+  `SBM_ACCESSIBILITY_PERTYPE` in place of the four `A`/`n0`/`p` values above
+  (default: `true`). The generic values are the same model fitted with the type
+  distinction dropped; they reproduce areas summed over a whole protein almost
+  as well, because the per-type biases have opposite signs and cancel in the
+  sum, but they are worse residue by residue (mean error 7.7% against 3.1% for
+  the backbone, 10.5% against 2.1% for the side chains).
 - `cb_offset`: distance of the virtual Cβ site from the Cα bead, in Å (default:
   `2.4`, near the mean distance of a side-chain centroid; the real Cβ is at
   1.5 Å).
 - `cb_bisector`, `cb_normal`: relative weights of the bisector of the Cα trace
   and of its normal in the direction of the virtual Cβ (default: `1.0` and
   `-0.9`, which reproduce real Cβ positions to 0.47 Å rms).
+- `geometry`: place each virtual Cβ with the offset and direction measured for
+  its own residue type, and give it that type's `r0_sc`, in place of the three
+  `cb_*` values and the single `r0_sc` above (default: `true`). The measured
+  offsets run from 1.5 Å for alanine to 4.1 Å for arginine, so one value for
+  all residues is a poor description of where a side chain sits.
 - `min_sequence_distance`: beads closer than this in sequence do not contribute
-  to the burial coordinate (default: `2`; the shielding by the immediate
-  neighbors is already contained in the reference areas).
+  to the *backbone* burial coordinate (default: `2`). The reference area is the
+  central backbone of a GXG tripeptide, which already contains the flanking
+  residues, so counting them again would subtract their shielding twice.
+- `min_sequence_distance_sc`: the same, for the *side-chain* coordinate
+  (default: `1`, i.e. only the bead itself is excluded). Here the reference is
+  an isolated residue, which has no neighbours, so the `i ± 1` beads genuinely
+  do shield the side chain and must be counted. Counting them brings the fitted
+  `A_sc` from 0.90 to 0.96, towards the value of 1 that an isolated-residue
+  reference implies.
 
 The side-chain defaults were fitted to the all-atom per-residue areas of a set
 of folded and extended structures. The backbone defaults were refitted against
@@ -84,19 +106,107 @@ coarse-graining.
 
 """
 Base.@kwdef struct SBMAccessibilityParameters
-    r0_bb::Float64 = 6.0
-    A_bb::Float64 = 1.0
-    n0_bb::Float64 = 3.2061
-    p_bb::Float64 = 1.3962
-    r0_sc::Float64 = 8.0
-    A_sc::Float64 = 0.800
-    n0_sc::Float64 = 10.75
-    p_sc::Float64 = 2.40
+    r0_bb::Float64 = 4.0
+    A_bb::Float64 = 0.905
+    n0_bb::Float64 = 0.600
+    p_bb::Float64 = 1.500
+    r0_sc::Float64 = 7.2
+    A_sc::Float64 = 0.959
+    n0_sc::Float64 = 7.950
+    p_sc::Float64 = 1.700
     cb_offset::Float64 = 2.4
     cb_bisector::Float64 = 1.0
     cb_normal::Float64 = -0.9
     min_sequence_distance::Int = 2
+    min_sequence_distance_sc::Int = 1
+    pertype::Bool = true
+    geometry::Bool = true
 end
+
+#
+# Residue-type-resolved parameters of the accessibility model, as
+# (A_bb, n0_bb, p_bb, A_sc, n0_sc, p_sc). They belong with the switching
+# distances r0_bb = 4.0 Å and r0_sc = 7.2 Å of the default parameters and are
+# meaningless with any other pair, since the burial coordinate they respond to
+# is defined by them.
+#
+# For the backbone, A is not fitted: its burial coordinate excludes the
+# sequence neighbours, because the reference area is that of the central
+# backbone of a tripeptide and already contains them, so the central residue of
+# a tripeptide has n = 0 identically and its observed area divided by the
+# reference area *is* A.
+#
+# For the side chain there is no such state: the reference area is that of an
+# ISOLATED residue, which contains no neighbour shielding at all, so the
+# coordinate counts the i+-1 neighbours too and nothing in the data has zero
+# burial. A is therefore fitted. That it comes out at 0.95 +- 0.04 is the check
+# that the reference state and the coordinate agree. The one residue it does
+# not hold for is proline, at 0.80, whose ring is fused to its own backbone.
+#
+# n0 and p are fitted on the native, 17-mer and tripeptide ensembles weighted
+# equally. Glycine carries no side-chain entry (placeholders, never evaluated).
+#
+#
+# Measured geometry of the side chain of each residue type, as
+# (L, w_d, w_a, r0_sc): the distance from the Ca bead to the centroid of the
+# side-chain heavy atoms, the direction of that centroid in the local frame of
+# the Ca trace, and the switching distance of its burial coordinate.
+#
+# L, w_d and w_a are measurements on 101,627 residues of the CATH S20 set, not
+# fitted quantities: they say where a side chain of that type actually sits.
+# They range from 1.52 A for alanine to 4.10 A for arginine, so one offset for
+# all twenty types misplaces the probe by more than 1.5 A at both ends.
+# Proline is the type the direction cannot represent: almost half of its
+# centroid direction lies out of the plane the construction spans, because its
+# ring is fused to its own backbone.
+#
+# r0_sc follows the spread of the side chain about its own centroid,
+# r0_sc(t) = 7.2 A - <spread> + spread(t), one global constant for all types.
+#
+const SBM_SIDECHAIN_GEOMETRY = Dict{String,NTuple{4,Float64}}(
+    "ALA" => (1.5200, 0.7100, -0.6440, 5.9800),
+    "ARG" => (4.1000, 0.7550, -0.3760, 7.8000),
+    "ASN" => (2.4800, 0.7660, -0.3770, 7.0100),
+    "ASP" => (2.4700, 0.7470, -0.4110, 7.0000),
+    "CYS" => (2.0600, 0.7760, -0.4580, 6.8800),
+    "GLN" => (3.0800, 0.7860, -0.3590, 7.3100),
+    "GLU" => (3.0700, 0.7650, -0.4050, 7.2900),
+    "HIS" => (3.1500, 0.7180, -0.2750, 7.3400),
+    "ILE" => (2.3100, 0.8480, -0.4110, 7.2900),
+    "LEU" => (2.6100, 0.8550, -0.3350, 7.1500),
+    "LYS" => (3.4500, 0.7870, -0.3620, 7.5000),
+    "MET" => (2.9500, 0.8190, -0.3390, 7.4200),
+    "PHE" => (3.4000, 0.7260, -0.2420, 7.5500),
+    "PRO" => (1.8800, 0.3730, -0.7390, 7.0000),
+    "SER" => (1.9000, 0.6600, -0.6110, 6.6800),
+    "THR" => (1.9400, 0.7720, -0.5430, 6.9900),
+    "TRP" => (3.8800, 0.7010, -0.2070, 7.8600),
+    "TYR" => (3.7700, 0.7050, -0.2100, 7.7200),
+    "VAL" => (1.9500, 0.8470, -0.4220, 7.0200),
+)
+
+const SBM_ACCESSIBILITY_PERTYPE = Dict{String,NTuple{6,Float64}}(
+    "ALA" => (0.8950, 0.6500, 1.4000, 0.9390, 5.6750, 2.8500),
+    "ARG" => (0.8990, 0.6000, 1.5000, 0.9930, 10.1500, 1.3000),
+    "ASN" => (0.9110, 0.5750, 1.6000, 0.9440, 7.8500, 1.8000),
+    "ASP" => (0.9080, 0.5500, 1.6500, 0.9610, 7.6000, 1.7500),
+    "CYS" => (0.8600, 0.6500, 1.5500, 0.9560, 7.0000, 2.1500),
+    "GLN" => (0.9170, 0.5750, 1.4500, 0.9620, 8.6000, 1.5500),
+    "GLU" => (0.9250, 0.5750, 1.5500, 0.9610, 8.5000, 1.6000),
+    "GLY" => (0.9370, 0.7500, 1.3500, 0.0, 1.0, 1.0),
+    "HIS" => (0.9030, 0.5250, 1.4500, 0.9670, 8.2250, 1.5000),
+    "ILE" => (0.8980, 0.5500, 1.7000, 0.9420, 7.8500, 1.9000),
+    "LEU" => (0.9090, 0.5750, 1.7000, 0.9540, 7.5500, 2.0500),
+    "LYS" => (0.9130, 0.6000, 1.3500, 0.9720, 10.2000, 1.4000),
+    "MET" => (0.9110, 0.6000, 1.6500, 0.9630, 8.1250, 1.7500),
+    "PHE" => (0.8750, 0.5500, 1.4500, 0.9510, 8.1250, 1.7000),
+    "PRO" => (0.8870, 0.5250, 1.2500, 0.8030, 7.9000, 2.3000),
+    "SER" => (0.8930, 0.6250, 1.5000, 0.9420, 7.0250, 2.1500),
+    "THR" => (0.8930, 0.6000, 1.5000, 0.9310, 7.8750, 1.9500),
+    "TRP" => (0.8650, 0.5750, 1.4500, 0.9770, 8.8000, 1.5500),
+    "TYR" => (0.8830, 0.5750, 1.5500, 0.9640, 8.8250, 1.4000),
+    "VAL" => (0.8930, 0.5500, 1.5000, 0.9200, 7.5000, 2.0500),
+)
 
 #
 # Switching function: 1 at short distances, 1/2 at r0, decaying as (r0/r)^6.
@@ -117,8 +227,11 @@ the beads `i-1`, `i` and `i+1` of the Cα trace `x`. The terminal beads, which
 have no such neighborhood, are given the position of the bead itself.
 
 The direction is a combination of the bisector of the trace at the bead and of
-the normal to it, with the weights of `params`; the default weights reproduce
-the positions of real Cβ atoms to 0.47 Å rms.
+the normal to it, with the weights of `params`. In a simulation the offset and
+the weights are those measured for each residue type (`SBM_SIDECHAIN_GEOMETRY`),
+reached through the `(x, i, acc)` and `(x, i, L, wd, wa)` methods below; the
+weights here are the type-independent ones, which reproduce the positions of
+real Cβ atoms to 0.47 Å rms.
 
 """
 function virtual_cb(x::AbstractVector, i::Integer, params::SBMAccessibilityParameters=SBMAccessibilityParameters())
@@ -138,6 +251,30 @@ function virtual_cb(x::AbstractVector, i::Integer, params::SBMAccessibilityParam
 end
 
 """
+    virtual_cb(x, i, L, wd, wa)
+
+Virtual side-chain site of bead `i`, placed `L` Å from it along the direction
+`wd*d̂ + wa*â` of the local frame of the Cα trace. `L`, `wd` and `wa` are
+properties of the residue type (see `SBM_SIDECHAIN_GEOMETRY`).
+"""
+function virtual_cb(x::AbstractVector, i::Integer, L::Real, wd::Real, wa::Real)
+    n = length(x)
+    (i == 1 || i == n || L <= 0) && return SVector{3,Float64}(x[i])
+    b = x[i] - x[i-1]
+    c = x[i+1] - x[i]
+    a = cross(b, c)
+    d = b - c
+    na = norm(a)
+    nd = norm(d)
+    (na < 1e-8 || nd < 1e-8) && return SVector{3,Float64}(x[i])
+    u = wd * (d / nd) + wa * (a / na)
+    nu = norm(u)
+    nu < 1e-8 && return SVector{3,Float64}(x[i])
+    return x[i] + L * (u / nu)
+end
+
+
+"""
     SBMAccessibility(top::SBMTopology; params=SBMAccessibilityParameters())
 
 Coarse-grained accessibility model of the structure-based model `top`: it holds
@@ -153,6 +290,22 @@ struct SBMAccessibility
     bbref::Vector{Float64}
     scref::Vector{Float64}
     isgly::Vector{Bool}
+    # accessibility parameters of each bead. They are per-bead rather than
+    # global so that the residue-type-resolved model needs no branch in the
+    # inner loops, on the CPU or on the GPU: with `pertype=false` every bead
+    # simply carries the same values.
+    Abb::Vector{Float64}
+    n0bb::Vector{Float64}
+    pbb::Vector{Float64}
+    Asc::Vector{Float64}
+    n0sc::Vector{Float64}
+    psc::Vector{Float64}
+    # measured side-chain geometry of each bead: offset and direction of its
+    # virtual site, and the switching distance of its burial coordinate
+    cbL::Vector{Float64}
+    cbwd::Vector{Float64}
+    cbwa::Vector{Float64}
+    r0sc::Vector{Float64}
 end
 
 function SBMAccessibility(top::SBMTopology; params::SBMAccessibilityParameters=SBMAccessibilityParameters())
@@ -160,6 +313,10 @@ function SBMAccessibility(top::SBMTopology; params::SBMAccessibilityParameters=S
     bbref = Vector{Float64}(undef, n)
     scref = Vector{Float64}(undef, n)
     isgly = Vector{Bool}(undef, n)
+    Abb = Vector{Float64}(undef, n); n0bb = Vector{Float64}(undef, n); pbb = Vector{Float64}(undef, n)
+    Asc = Vector{Float64}(undef, n); n0sc = Vector{Float64}(undef, n); psc = Vector{Float64}(undef, n)
+    cbL = Vector{Float64}(undef, n); cbwd = Vector{Float64}(undef, n)
+    cbwa = Vector{Float64}(undef, n); r0sc = Vector{Float64}(undef, n)
     for i in 1:n
         rtype = PDBTools.threeletter(top.resnames[i])
         haskey(PDBTools.f_acc, rtype) || throw(ArgumentError("""\n
@@ -171,9 +328,32 @@ function SBMAccessibility(top::SBMTopology; params::SBMAccessibilityParameters=S
         bbref[i] = PDBTools.f_acc[rtype]["bb"]
         scref[i] = PDBTools.f_acc[rtype]["sc"]
         isgly[i] = rtype == "GLY"
+        if params.pertype
+            haskey(SBM_ACCESSIBILITY_PERTYPE, rtype) || throw(ArgumentError("""\n
+                No residue-type accessibility parameters for $rtype (bead $i).
+                Use `SBMAccessibilityParameters(; pertype=false)` for the generic model.
+
+            """))
+            q = SBM_ACCESSIBILITY_PERTYPE[rtype]
+            Abb[i], n0bb[i], pbb[i], Asc[i], n0sc[i], psc[i] = q
+        else
+            Abb[i], n0bb[i], pbb[i] = params.A_bb, params.n0_bb, params.p_bb
+            Asc[i], n0sc[i], psc[i] = params.A_sc, params.n0_sc, params.p_sc
+        end
+        if params.geometry && haskey(SBM_SIDECHAIN_GEOMETRY, rtype)
+            cbL[i], cbwd[i], cbwa[i], r0sc[i] = SBM_SIDECHAIN_GEOMETRY[rtype]
+        else
+            cbL[i], cbwd[i] = params.cb_offset, params.cb_bisector
+            cbwa[i], r0sc[i] = params.cb_normal, params.r0_sc
+        end
+        isgly[i] && (cbL[i] = 0.0)
     end
-    return SBMAccessibility(params, bbref, scref, isgly)
+    return SBMAccessibility(params, bbref, scref, isgly, Abb, n0bb, pbb, Asc, n0sc, psc,
+                            cbL, cbwd, cbwa, r0sc)
 end
+
+virtual_cb(x::AbstractVector, i::Integer, acc::SBMAccessibility) =
+    virtual_cb(x, i, acc.cbL[i], acc.cbwd[i], acc.cbwa[i])
 
 Base.length(acc::SBMAccessibility) = length(acc.bbref)
 
@@ -181,7 +361,8 @@ function Base.show(io::IO, ::MIME"text/plain", acc::SBMAccessibility)
     print(io, chomp("""
     SBMAccessibility of $(length(acc)) beads
         reference areas: backbone $(round(sum(acc.bbref); digits=1)) Å², side chains $(round(sum(acc.scref); digits=1)) Å²
-        burial switching distances: $(acc.params.r0_bb) Å (backbone), $(acc.params.r0_sc) Å (side chains)
+        burial switching distances: $(acc.params.r0_bb) Å (backbone), $(round(minimum(acc.r0sc);digits=2))–$(round(maximum(acc.r0sc);digits=2)) Å (side chains)
+        accessibility parameters: $(acc.params.pertype ? "residue-type-resolved" : "generic")
     """))
 end
 
@@ -190,19 +371,25 @@ end
 # the virtual Cβ sites, which are also returned (they are needed to update the
 # coordinates incrementally during a simulation).
 #
-function burial!(
+#
+# Type-independent burial. It exists only for `fit_accessibility`, which scans
+# trial geometries before any residue type is attached to a bead. It is NOT a
+# second spelling of `burial!`: it gives every bead the same virtual-site
+# offset, direction and switching distance, so calling it where `burial!` was
+# meant silently evaluates a different model. Hence the name.
+#
+function _burial_typeless!(
     nbb::Vector{Float64}, nsc::Vector{Float64}, cb::Vector{SVector{3,Float64}},
     x::AbstractVector, params::SBMAccessibilityParameters,
 )
     n = length(x)
     mind = params.min_sequence_distance
+    mins = params.min_sequence_distance_sc
     fill!(nbb, 0.0)
     fill!(nsc, 0.0)
     for i in 1:n
         cb[i] = virtual_cb(x, i, params)
     end
-    # the backbone coordinate is symmetric in (i,j); the side-chain one is not,
-    # since it is centered on a site that belongs to i
     for i in 1:n
         for j in i+mind:n
             s = _switch(norm(x[i] - x[j]), params.r0_bb)
@@ -210,8 +397,43 @@ function burial!(
             nbb[j] += s
         end
         for j in 1:n
-            abs(i - j) < mind && continue
+            abs(i - j) < mins && continue
             nsc[i] += _switch(norm(cb[i] - x[j]), params.r0_sc)
+        end
+    end
+    return nbb, nsc, cb
+end
+
+function burial!(
+    nbb::Vector{Float64}, nsc::Vector{Float64}, cb::Vector{SVector{3,Float64}},
+    x::AbstractVector, acc::SBMAccessibility,
+)
+    params = acc.params
+    n = length(x)
+    mind = params.min_sequence_distance
+    mins = params.min_sequence_distance_sc
+    fill!(nbb, 0.0)
+    fill!(nsc, 0.0)
+    for i in 1:n
+        cb[i] = virtual_cb(x, i, acc)
+    end
+    # The two coordinates have different cutoffs because their reference areas
+    # are different states: the backbone reference is the central backbone of a
+    # tripeptide and so already contains the i±1 backbones, while the side-chain
+    # reference is an isolated residue and contains no neighbour at all.
+    #
+    # The backbone coordinate is symmetric in (i,j); the side-chain one is not,
+    # since it is centered on a site that belongs to i and has i's own r0.
+    for i in 1:n
+        for j in i+mind:n
+            s = _switch(norm(x[i] - x[j]), params.r0_bb)
+            nbb[i] += s
+            nbb[j] += s
+        end
+        r0i = acc.r0sc[i]
+        for j in 1:n
+            abs(i - j) < mins && continue
+            nsc[i] += _switch(norm(cb[i] - x[j]), r0i)
         end
     end
     return nbb, nsc, cb
@@ -246,7 +468,7 @@ function accessible_areas(acc::SBMAccessibility, x::AbstractVector)
     nbb = zeros(n)
     nsc = zeros(n)
     cb = Vector{SVector{3,Float64}}(undef, n)
-    burial!(nbb, nsc, cb, x, acc.params)
+    burial!(nbb, nsc, cb, x, acc)
     bb = similar(nbb)
     sc = similar(nsc)
     for i in 1:n
@@ -257,14 +479,12 @@ function accessible_areas(acc::SBMAccessibility, x::AbstractVector)
 end
 
 function _bb_area(acc::SBMAccessibility, n::Real, i::Integer)
-    p = acc.params
-    return acc.bbref[i] * _accessibility(n, p.A_bb, p.n0_bb, p.p_bb)
+    return acc.bbref[i] * _accessibility(n, acc.Abb[i], acc.n0bb[i], acc.pbb[i])
 end
 
 function _sc_area(acc::SBMAccessibility, n::Real, i::Integer)
     acc.isgly[i] && return 0.0
-    p = acc.params
-    return acc.scref[i] * _accessibility(n, p.A_sc, p.n0_sc, p.p_sc)
+    return acc.scref[i] * _accessibility(n, acc.Asc[i], acc.n0sc[i], acc.psc[i])
 end
 
 """
@@ -354,7 +574,7 @@ function _init_cosolvent(spec::SBMCosolvent, top::SBMTopology, x::AbstractVector
         zeros(n), zeros(n), Vector{SVector{3,Float64}}(undef, n), 0.0,
         Int32[], fill(false, n),
     )
-    burial!(state.nbb, state.nsc, state.cb, x, acc.params)
+    burial!(state.nbb, state.nsc, state.cb, x, acc)
     state.energy = _cosolvent_energy(state)
     return state
 end
@@ -390,6 +610,7 @@ function cosolvent_delta!(sim::SBMSimulation{SBMCosolventState})
     isempty(moved) && return 0.0
     p = s.acc.params
     mind = p.min_sequence_distance
+    mins = p.min_sequence_distance_sc
     n = length(x)
     copyto!(s.nbb_trial, s.nbb)
     copyto!(s.nsc_trial, s.nsc)
@@ -409,7 +630,7 @@ function cosolvent_delta!(sim::SBMSimulation{SBMCosolventState})
         end
     end
     for i in s.affected
-        s.cb_trial[i] = virtual_cb(x, i, p)
+        s.cb_trial[i] = virtual_cb(x, i, s.acc)
     end
 
     # backbone burial: full recomputation for the beads that moved, and a
@@ -437,9 +658,10 @@ function cosolvent_delta!(sim::SBMSimulation{SBMCosolventState})
     for i in s.affected
         v = 0.0
         cbi = s.cb_trial[i]
+        r0i = s.acc.r0sc[i]
         for j in 1:n
-            abs(i - j) < mind && continue
-            v += _switch(norm(cbi - x[j]), p.r0_sc)
+            abs(i - j) < mins && continue
+            v += _switch(norm(cbi - x[j]), r0i)
         end
         s.nsc_trial[i] = v
     end
@@ -448,9 +670,10 @@ function cosolvent_delta!(sim::SBMSimulation{SBMCosolventState})
         xprev = xold[k]
         for j in 1:n
             s.isaffected[j] && continue
-            abs(i - j) < mind && continue
+            abs(i - j) < mins && continue
             cbj = s.cb_trial[j]
-            s.nsc_trial[j] += _switch(norm(cbj - xnew), p.r0_sc) - _switch(norm(cbj - xprev), p.r0_sc)
+            r0j = s.acc.r0sc[j]
+            s.nsc_trial[j] += _switch(norm(cbj - xnew), r0j) - _switch(norm(cbj - xprev), r0j)
         end
     end
 
@@ -771,7 +994,7 @@ function fit_accessibility(
         nbb = zeros(n)
         nsc = zeros(n)
         cb = Vector{SVector{3,Float64}}(undef, n)
-        burial!(nbb, nsc, cb, x, geometry)
+        _burial_typeless!(nbb, nsc, cb, x, geometry)
         bb, sc, types = all_atom_areas(atoms)
         length(bb) == n || throw(ArgumentError("Inconsistent number of residues in a structure of the set."))
         append!(nbb_all, nbb)
@@ -795,6 +1018,7 @@ function fit_accessibility(
         r0_bb, r0_sc, cb_offset, cb_bisector, cb_normal, min_sequence_distance,
         A_bb=fbb[2], n0_bb=fbb[3], p_bb=fbb[4],
         A_sc=fsc[2], n0_sc=fsc[3], p_sc=fsc[4],
+        pertype=false,  # these are the fitted global values; using them is the point
     )
     # quality of the fit
     pbb = [bbref_all[i] * _accessibility(nbb_all[i], fbb[2], fbb[3], fbb[4]) for i in eachindex(nbb_all)]

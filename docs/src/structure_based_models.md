@@ -332,16 +332,19 @@ calculation at every step anyway. Here the two areas are estimated from a
 
 ```math
 S(r) = \frac{1}{1+(r/r_0)^6}, \qquad
-n_i = \sum_{|i-j| \geq 2} S(|\mathbf{r}_i - \mathbf{r}_j|)
+n^{bb}_i = \sum_{|i-j| \geq 2} S(|\mathbf{r}_i - \mathbf{r}_j|), \qquad
+n^{sc}_i = \sum_{|i-j| \geq 1} S(|\mathbf{c}_i - \mathbf{r}_j|)
 ```
 
-which is then mapped onto the areas by
+where ``\mathbf{c}_i`` is the virtual Cβ site of bead ``i``. The coordinates are
+mapped onto the areas by
 
 ```math
-\mathrm{ASA}_{bb}(i) = \mathrm{ASA}^{\mathrm{ref}}_{bb}(\mathrm{type}_i) \, A_{bb} \, e^{-(n^{bb}_i/n^{bb}_0)^{p_{bb}}}
+\mathrm{ASA}_{bb}(i) = \mathrm{ASA}^{\mathrm{ref}}_{bb}(t) \, A_{bb}(t) \, e^{-(n^{bb}_i/n^{bb}_0(t))^{p_{bb}(t)}},
+\qquad t = \mathrm{type}_i
 ```
 
-and likewise for the side chains. Two points make the split between the two
+and likewise for the side chains. Three points make the split between the two
 contributions possible at this resolution:
 
 - The backbone is physically at the Cα bead, so ``n^{bb}`` is centered on the
@@ -354,6 +357,19 @@ contributions possible at this resolution:
   isolated residue. The ``n \to 0`` limit is therefore exactly the unfolded
   reference state of the model, and no separate parameterization of the
   unfolded state is needed.
+- The two sums exclude different neighbours, because their references differ.
+  The GXG reference of the backbone already contains the flanking residues, so
+  the burial they cause must not be counted twice and ``|i-j| \geq 2`` is
+  correct. The reference of the side chain is an isolated residue, which has no
+  neighbours at all, so the ``i \pm 1`` beads do shield it and are counted.
+
+The parameters ``A``, ``n_0`` and ``p``, the Cβ offset and direction, and the
+side-chain switching distance ``r_0^{sc}`` are all specific to the residue type:
+the offset and direction are the mean geometry of that residue's side-chain
+centroid measured over the CATH S20 set, and ``r_0^{sc}`` follows the spread of
+that centroid. Pass `pertype=false` or `geometry=false` to
+[`SBMAccessibilityParameters`](@ref) to fall back on one set of values for every
+residue.
 
 Both coordinates are smooth functions of the bead positions, so the resulting
 energy is differentiable and could also be used in a dynamics; and both cost one

@@ -230,7 +230,7 @@ total_energy(dyn::SBMDynamics) =
 _cosolvent_total(::SBMDynamics{Nothing}) = 0.0
 function _cosolvent_total(dyn::SBMDynamics{SBMCosolventState})
     s = dyn.cosolvent
-    burial!(s.nbb, s.nsc, s.cb, dyn.x, s.acc.params)
+    burial!(s.nbb, s.nsc, s.cb, dyn.x, s.acc)
     return _cosolvent_energy(s)
 end
 

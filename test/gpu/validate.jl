@@ -59,7 +59,7 @@ function build(conds, nrepl; seed=1, precision=Float64, jitter=0.5, nexchange=10
             end
             if s.cosolvent !== nothing
                 c = s.cosolvent
-                burial!(c.nbb, c.nsc, c.cb, s.x, c.acc.params)
+                burial!(c.nbb, c.nsc, c.cb, s.x, c.acc)
                 c.energy = _cosolvent_energy(c)
             end
             s.energy = total_energy(s)

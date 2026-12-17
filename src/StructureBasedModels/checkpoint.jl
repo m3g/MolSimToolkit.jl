@@ -156,7 +156,7 @@ _restore_cosolvent!(sim) = _restore_cosolvent!(sim.cosolvent, sim.x)
 _restore_cosolvent!(::Nothing, _) = nothing
 
 function _restore_cosolvent!(s::SBMCosolventState, x::AbstractVector)
-    burial!(s.nbb, s.nsc, s.cb, x, s.acc.params)
+    burial!(s.nbb, s.nsc, s.cb, x, s.acc)
     s.energy = _cosolvent_energy(s)
     return nothing
 end

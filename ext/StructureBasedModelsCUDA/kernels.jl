@@ -83,9 +83,9 @@ end
 end
 
 # Virtual Cβ of bead i, from accessibility.jl
-@inline function _vcb(sx, i::Int32, nb::Int32, P::SBMPhys{T}) where {T}
+@inline function _vcb(sx, i::Int32, nb::Int32, lcb::T, wd::T, wa::T) where {T}
     @inbounds begin
-        if i == Int32(1) || i == nb
+        if i == Int32(1) || i == nb || lcb <= zero(T)
             return sx[3i-2], sx[3i-1], sx[3i]
         end
         bx = sx[3i-2] - sx[3i-5]; by = sx[3i-1] - sx[3i-4]; bz = sx[3i] - sx[3i-3]
@@ -97,15 +97,15 @@ end
         if na < T(1e-8) || nd < T(1e-8)
             return sx[3i-2], sx[3i-1], sx[3i]
         end
-        ux = P.cbbis * (dx / nd) + P.cbnor * (ax / na)
-        uy = P.cbbis * (dy / nd) + P.cbnor * (ay / na)
-        uz = P.cbbis * (dz / nd) + P.cbnor * (az / na)
+        ux = wd * (dx / nd) + wa * (ax / na)
+        uy = wd * (dy / nd) + wa * (ay / na)
+        uz = wd * (dz / nd) + wa * (az / na)
         nu = sqrt(ux * ux + uy * uy + uz * uz)
         if nu < T(1e-8)
             return sx[3i-2], sx[3i-1], sx[3i]
         end
-        return sx[3i-2] + P.cboff * (ux / nu), sx[3i-1] + P.cboff * (uy / nu),
-               sx[3i] + P.cboff * (uz / nu)
+        return sx[3i-2] + lcb * (ux / nu), sx[3i-1] + lcb * (uy / nu),
+               sx[3i] + lcb * (uz / nu)
     end
 end
 
@@ -253,6 +253,7 @@ end
                                L::SBMLayout, P::SBMPhys{T}, sred, tid, nt) where {T}
     nb = L.nb
     mind = P.mind
+    mins = P.mins
     @inbounds begin
         # the virtual Cβ of a bead depends on its sequence neighbours, so the
         # affected set is the moved set grown by one in each direction
@@ -268,7 +269,7 @@ end
         i = Int32(tid)
         while i <= nb
             if saff[i]
-                cx, cy, cz = _vcb(sx, i, nb, P)
+                cx, cy, cz = _vcb(sx, i, nb, tf(Af, L.ocbL, i), tf(Af, L.ocbwd, i), tf(Af, L.ocbwa, i))
                 scbt[3i-2] = cx; scbt[3i-1] = cy; scbt[3i] = cz
             else
                 scbt[3i-2] = scb[3i-2]; scbt[3i-1] = scb[3i-1]; scbt[3i] = scb[3i]
@@ -310,13 +311,14 @@ end
         # side-chain burial, from the virtual Cβ
         i = Int32(tid)
         while i <= nb
+            r0s2 = tf(Af, L.or0sc2, i)
             if saff[i]
                 v = zero(T)
                 j = Int32(1)
                 while j <= nb
-                    if abs(i - j) >= mind
+                    if abs(i - j) >= mins
                         dx = scbt[3i-2] - sx[3j-2]; dy = scbt[3i-1] - sx[3j-1]; dz = scbt[3i] - sx[3j]
-                        v += _switch2(dx * dx + dy * dy + dz * dz, P.r0sc2)
+                        v += _switch2(dx * dx + dy * dy + dz * dz, r0s2)
                     end
                     j += Int32(1)
                 end
@@ -326,11 +328,11 @@ end
                 q2 = 1
                 while q2 <= Int(nm)
                     b = smoved[q2]
-                    if abs(i - b) >= mind
+                    if abs(i - b) >= mins
                         dx = scbt[3i-2] - sx[3b-2]; dy = scbt[3i-1] - sx[3b-1]; dz = scbt[3i] - sx[3b]
                         ox = scbt[3i-2] - sxold[3q2-2]; oy = scbt[3i-1] - sxold[3q2-1]; oz = scbt[3i] - sxold[3q2]
-                        v += _switch2(dx * dx + dy * dy + dz * dz, P.r0sc2) -
-                             _switch2(ox * ox + oy * oy + oz * oz, P.r0sc2)
+                        v += _switch2(dx * dx + dy * dy + dz * dz, r0s2) -
+                             _switch2(ox * ox + oy * oy + oz * oz, r0s2)
                     end
                     q2 += 1
                 end
@@ -344,12 +346,14 @@ end
         i = Int32(tid)
         while i <= nb
             bref = tf(Af, L.obbref, i)
+            ab = tf(Af, L.oAbb, i); nb0 = tf(Af, L.on0bb, i); pb = tf(Af, L.opbb, i)
             de += cbb[cbase+i] * bref *
-                  (_access(stbb[i], P.Abb, P.n0bb, P.pbb) - _access(snbb[i], P.Abb, P.n0bb, P.pbb))
+                  (_access(stbb[i], ab, nb0, pb) - _access(snbb[i], ab, nb0, pb))
             if ti(Ai, L.oisgly, i) == Int32(0)
                 sref = tf(Af, L.oscref, i)
+                as = tf(Af, L.oAsc, i); ns0 = tf(Af, L.on0sc, i); ps = tf(Af, L.opsc, i)
                 de += csc[cbase+i] * sref *
-                      (_access(stsc[i], P.Asc, P.n0sc, P.psc) - _access(snsc[i], P.Asc, P.n0sc, P.psc))
+                      (_access(stsc[i], as, ns0, ps) - _access(snsc[i], as, ns0, ps))
             end
             i += Int32(nt)
         end
@@ -676,7 +680,7 @@ function _kernel_resync!(X, CB, NBB, NSC, ENE, ETOT, COND, cbb, csc,
     @inbounds begin
         i = Int32(tid)
         while i <= nb
-            cx, cy, cz = _vcb(sx, i, nb, P)
+            cx, cy, cz = _vcb(sx, i, nb, tf(Af, L.ocbL, i), tf(Af, L.ocbwd, i), tf(Af, L.ocbwa, i))
             scb[3i-2] = cx; scb[3i-1] = cy; scb[3i] = cz
             i += Int32(nt)
         end
@@ -687,13 +691,17 @@ function _kernel_resync!(X, CB, NBB, NSC, ENE, ETOT, COND, cbb, csc,
         i = Int32(tid)
         while i <= nb
             vb = zero(D); vs = zero(D)
+            r0s2 = tf(Af, L.or0sc2, i)
             j = Int32(1)
             while j <= nb
-                if abs(i - j) >= P.mind
+                dij = abs(i - j)
+                if dij >= P.mins
+                    ex = scb[3i-2] - sx[3j-2]; ey = scb[3i-1] - sx[3j-1]; ez = scb[3i] - sx[3j]
+                    vs += _switch2(ex * ex + ey * ey + ez * ez, r0s2)
+                end
+                if dij >= P.mind
                     dx = sx[3i-2] - sx[3j-2]; dy = sx[3i-1] - sx[3j-1]; dz = sx[3i] - sx[3j]
                     vb += _switch2(dx * dx + dy * dy + dz * dz, P.r0bb2)
-                    ex = scb[3i-2] - sx[3j-2]; ey = scb[3i-1] - sx[3j-1]; ez = scb[3i] - sx[3j]
-                    vs += _switch2(ex * ex + ey * ey + ez * ez, P.r0sc2)
                 end
                 j += Int32(1)
             end
@@ -757,9 +765,11 @@ function _kernel_resync!(X, CB, NBB, NSC, ENE, ETOT, COND, cbb, csc,
         if P.hascos
             i = Int32(tid)
             while i <= nb
-                e += D(cbb[cbase+i]) * tf(Af, L.obbref, i) * _access(snbb[i], P.Abb, P.n0bb, P.pbb)
+                e += D(cbb[cbase+i]) * tf(Af, L.obbref, i) *
+                     _access(snbb[i], tf(Af, L.oAbb, i), tf(Af, L.on0bb, i), tf(Af, L.opbb, i))
                 if ti(Ai, L.oisgly, i) == Int32(0)
-                    e += D(csc[cbase+i]) * tf(Af, L.oscref, i) * _access(snsc[i], P.Asc, P.n0sc, P.psc)
+                    e += D(csc[cbase+i]) * tf(Af, L.oscref, i) *
+                         _access(snsc[i], tf(Af, L.oAsc, i), tf(Af, L.on0sc, i), tf(Af, L.opsc, i))
                 end
                 i += Int32(nt)
             end
@@ -775,7 +785,7 @@ function _kernel_resync!(X, CB, NBB, NSC, ENE, ETOT, COND, cbb, csc,
         end
         if tid == 1
             ETOT[r] = Float64(etot)
-            ENE[r] = T(etot)
+            ENE[r] = Float64(etot)
         end
     end
     return nothing
