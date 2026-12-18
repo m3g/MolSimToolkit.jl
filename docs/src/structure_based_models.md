@@ -435,6 +435,69 @@ reproduced to within 10-20% for the strong cosolvents, and are overestimated by
 0.2-0.4 kcal/mol/M for the weak ones (betaine, proline, glycerol), whose small
 values result from a cancellation between the backbone and side-chain terms.
 
+### A campaign: find ``T_f``, then close in on it
+
+A temperature ladder only says something if it brackets the transition, and the
+transition moves: urea pushes ``T_f`` down, protecting osmolytes push it up, and
+how far depends on the protein. Guessing one window for every condition wastes
+most of the rungs on a plateau. Because the whole campaign is one kernel, the
+cheap way round this is two stages — a wide scan to find each ``T_f``, then
+narrow windows placed on the values it returns.
+
+Stage one. One generous window, shared by every condition, short run, all of it
+batched:
+
+```julia
+using MolSimToolkit, CUDA, Statistics
+
+atoms = read_pdb("native.pdb", "protein")
+top   = StructureBasedModel(atoms; warn_chain_breaks=false)
+x0    = [SVector{3,Float64}(position(at)) for at in atoms if PDBTools.name(at) == "CA"]
+
+conditions = [("none", nothing), ("urea", SBMCosolvent("urea", 2.0)),
+              ("urea4", SBMCosolvent("urea", 4.0)), ("tmao", SBMCosolvent("tmao", 2.0)),
+              ("tmao4", SBMCosolvent("tmao", 4.0))]
+
+scan = [SBMReplicaExchange(top, x0, 90.0, 180.0, 24; cosolvent=c) for (_, c) in conditions]
+trajs = simulate!(scan; gpu=true, nsweeps=200_000, nequil=20_000, nsample=200)
+```
+
+A first guess at the window costs nothing and is worth making: for a Cα model
+with uniform contact strength, ``T_f`` tracks the number of native contacts per
+residue closely enough to place a 90 K scan around it.
+
+Stage two. Read the midpoint of each condition from its own scan, then give each
+condition a window centred on it. ``T_f`` is where ``\langle Q \rangle`` crosses
+one half:
+
+```julia
+function folding_temperature(remd, trajs)
+    T = [s.temperature for s in remd.simulations]
+    q = [mean(t.q[(end ÷ 2):end]) for t in trajs]      # discard the first half
+    k = findlast(>(0.5), q)
+    (k === nothing || k == length(q)) && error("the transition is outside the window")
+    T[k] + (q[k] - 0.5) / (q[k] - q[k+1]) * (T[k+1] - T[k])   # linear in Q
+end
+
+Tf = [folding_temperature(r, t) for (r, t) in zip(scan, trajs)]
+prod = [SBMReplicaExchange(top, x0, tf - 15, tf + 27, 24; cosolvent=c)
+        for (tf, (_, c)) in zip(Tf, conditions)]
+trajs = simulate!(prod; gpu=true, nsweeps=10^6, nequil=10^5, nsample=200)
+```
+
+The span above reaches the folded plateau at the cold end and the unfolded one
+at the hot end while keeping under 2 K between neighbours, which is what the
+exchange acceptance needs.
+
+!!! warning "Rung ``k`` is not the same temperature in two conditions"
+    Once each condition sits on its own ``T_f``, the ladders no longer share a
+    temperature grid. Comparing ensembles rung by rung then compares different
+    temperatures. Compare at a matched temperature, by interpolating within each
+    ladder, or at a matched offset from each condition's own ``T_f`` — which of
+    the two is right depends on whether the question is what the cosolvent does
+    at fixed temperature, or whether it reshapes the ensemble beyond moving the
+    equilibrium.
+
 ### Effect on the folding temperature
 
 Running replica exchange for 1MJC at increasing cosolvent concentrations shifts
