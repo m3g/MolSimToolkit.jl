@@ -54,7 +54,7 @@ end
 _repulsion_energy(εnc, σnc, r2) = εnc * ((σnc^2 / r2)^6)
 
 """
-    energy_components(top::SBMTopology, x::AbstractVector; cutoff=Inf, index=SBMIndex(top))
+    energy_components(top::StructureBasedModel, x::AbstractVector; cutoff=Inf, index=SBMIndex(top))
 
 Computes the energy of the configuration `x` (a vector of 3D positions, in Å)
 of the structure-based model `top`, returning a named tuple with the
@@ -71,7 +71,7 @@ structure-based models is faster than building cell lists; set a finite `cutoff`
 ## Example
 
 ```julia-repl
-julia> top = sbm_topology("native.pdb");
+julia> top = StructureBasedModel("native.pdb");
 
 julia> x, _ = read_gro("native.gro");
 
@@ -80,7 +80,7 @@ julia> energy_components(top, x)
 
 """
 function energy_components(
-    top::SBMTopology, x::AbstractVector;
+    top::StructureBasedModel, x::AbstractVector;
     cutoff::Real=Inf, index::SBMIndex=SBMIndex(top),
 )
     length(x) == natoms(top) || throw(ArgumentError("""\n
@@ -113,16 +113,16 @@ function energy_components(
 end
 
 """
-    energy(top::SBMTopology, x::AbstractVector; cutoff=Inf, index=SBMIndex(top))
+    energy(top::StructureBasedModel, x::AbstractVector; cutoff=Inf, index=SBMIndex(top))
 
 Total energy, in kJ/mol, of the configuration `x` of the structure-based model
 `top`. See [`energy_components`](@ref) for the individual contributions.
 
 """
-energy(top::SBMTopology, x::AbstractVector; kargs...) = energy_components(top, x; kargs...).total
+energy(top::StructureBasedModel, x::AbstractVector; kargs...) = energy_components(top, x; kargs...).total
 
 # Non-native repulsion over all non-excluded pairs
-function _repulsion(top::SBMTopology, x::AbstractVector, index::SBMIndex, cutoff::Real)
+function _repulsion(top::StructureBasedModel, x::AbstractVector, index::SBMIndex, cutoff::Real)
     n = natoms(top)
     e = 0.0
     if isinf(cutoff)
@@ -151,7 +151,7 @@ function _repulsion(top::SBMTopology, x::AbstractVector, index::SBMIndex, cutoff
 end
 
 """
-    bead_energy(top::SBMTopology, x::AbstractVector, i::Integer; cutoff=Inf, index=SBMIndex(top))
+    bead_energy(top::StructureBasedModel, x::AbstractVector, i::Integer; cutoff=Inf, index=SBMIndex(top))
 
 Sum of all the energy terms that involve bead `i`: the bonds, angles, dihedrals
 and native contacts in which it participates, and its non-native repulsion with
@@ -160,7 +160,7 @@ change of a Monte-Carlo move that displaces a single bead.
 
 """
 function bead_energy(
-    top::SBMTopology, x::AbstractVector, i::Integer;
+    top::StructureBasedModel, x::AbstractVector, i::Integer;
     cutoff::Real=Inf, index::SBMIndex=SBMIndex(top),
 )
     e = 0.0
@@ -197,14 +197,14 @@ function bead_energy(
 end
 
 """
-    fraction_of_native_contacts(top::SBMTopology, x::AbstractVector; γ=1.2)
+    fraction_of_native_contacts(top::StructureBasedModel, x::AbstractVector; γ=1.2)
 
 Fraction `Q` of the native contacts of `top` that are formed in the
 configuration `x`: a contact is formed if the distance between its beads is
 smaller than `γ` times the distance of its minimum.
 
 """
-function fraction_of_native_contacts(top::SBMTopology, x::AbstractVector; γ::Real=1.2)
+function fraction_of_native_contacts(top::StructureBasedModel, x::AbstractVector; γ::Real=1.2)
     ncontacts(top) == 0 && return 0.0
     nformed = 0
     for c in top.contacts
@@ -256,7 +256,7 @@ end
     end
 
     ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
-    top = sbm_topology(ats)
+    top = StructureBasedModel(ats)
     x = [SVector{3,Float64}(position(at)) for at in ats if name(at) == "CA"]
 
     # In the native structure every bonded term is at its minimum and every

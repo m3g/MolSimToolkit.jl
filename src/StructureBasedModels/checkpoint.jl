@@ -364,7 +364,7 @@ end
     using StaticArrays: SVector
 
     ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
-    top = sbm_topology(ats)
+    top = StructureBasedModel(ats)
     x0 = [SVector{3,Float64}(position(at)) for at in ats if name(at) == "CA"]
     dir = mktempdir()
 

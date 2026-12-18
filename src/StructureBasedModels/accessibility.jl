@@ -275,7 +275,7 @@ end
 
 
 """
-    SBMAccessibility(top::SBMTopology; params=SBMAccessibilityParameters())
+    SBMAccessibility(top::StructureBasedModel; params=SBMAccessibilityParameters())
 
 Coarse-grained accessibility model of the structure-based model `top`: it holds
 the reference (unfolded) backbone and side-chain areas of each bead, taken from
@@ -308,7 +308,7 @@ struct SBMAccessibility
     r0sc::Vector{Float64}
 end
 
-function SBMAccessibility(top::SBMTopology; params::SBMAccessibilityParameters=SBMAccessibilityParameters())
+function SBMAccessibility(top::StructureBasedModel; params::SBMAccessibilityParameters=SBMAccessibilityParameters())
     n = natoms(top)
     bbref = Vector{Float64}(undef, n)
     scref = Vector{Float64}(undef, n)
@@ -452,7 +452,7 @@ burial of the Cα beads alone; see [`SBMAccessibilityParameters`](@ref).
 ## Example
 
 ```julia-repl
-julia> top = sbm_topology("native.pdb");
+julia> top = StructureBasedModel("native.pdb");
 
 julia> x, _ = read_gro("native.gro");
 
@@ -595,7 +595,7 @@ mutable struct SBMCosolventState
     const isaffected::Vector{Bool}
 end
 
-function _init_cosolvent(spec::SBMCosolvent, top::SBMTopology, x::AbstractVector, _cutoff)
+function _init_cosolvent(spec::SBMCosolvent, top::StructureBasedModel, x::AbstractVector, _cutoff)
     acc = SBMAccessibility(top; params=spec.params)
     n = natoms(top)
     cbb = Vector{Float64}(undef, n)
@@ -761,7 +761,7 @@ function _exchange_cosolvent_states!(sa::SBMCosolventState, sb::SBMCosolventStat
 end
 
 """
-    PDBTools.transfer_free_energy(top::SBMTopology, x::AbstractVector, cosolvent="urea"; params=SBMAccessibilityParameters())
+    PDBTools.transfer_free_energy(top::StructureBasedModel, x::AbstractVector, cosolvent="urea"; params=SBMAccessibilityParameters())
 
 Transfer free energy, in kcal/mol at 1 M cosolvent, of the configuration `x` of
 the structure-based model `top`, from the coarse-grained accessible areas of
@@ -779,7 +779,7 @@ julia> using MolSimToolkit, PDBTools
 
 julia> ats = read_pdb("native.pdb", "protein");
 
-julia> top = sbm_topology(ats);
+julia> top = StructureBasedModel(ats);
 
 julia> x = [position(at) for at in ats if name(at) == "CA"];
 
@@ -790,7 +790,7 @@ julia> transfer_free_energy(ats, "urea").tot      # all-atom
 
 """
 function PDBTools.transfer_free_energy(
-    top::SBMTopology, x::AbstractVector, cosolvent::AbstractString="urea";
+    top::StructureBasedModel, x::AbstractVector, cosolvent::AbstractString="urea";
     params::SBMAccessibilityParameters=SBMAccessibilityParameters(),
 )
     name = lowercase(cosolvent)
@@ -828,7 +828,7 @@ end
     @test _switch(4.0, 8.0) > _switch(12.0, 8.0)
 
     ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
-    top = sbm_topology(ats)
+    top = StructureBasedModel(ats)
     x = [SVector{3,Float64}(position(at)) for at in ats if name(at) == "CA"]
 
     # The virtual Cβ reproduces the real Cβ positions
@@ -857,7 +857,7 @@ end
     @test occursin("SBMAccessibility of $(natoms(top)) beads", repr(MIME"text/plain"(), acc))
 
     ats_straight = read_pdb(PDBTools.test_file("1MJC_straight.pdb"), "protein")
-    top_straight = sbm_topology(ats_straight)
+    top_straight = StructureBasedModel(ats_straight)
     xs = [SVector{3,Float64}(position(at)) for at in ats_straight if name(at) == "CA"]
     bbs, scs = accessible_areas(SBMAccessibility(top_straight), xs)
     @test sum(bbs) > sum(bb)
@@ -1175,7 +1175,7 @@ end
     @test 0.5 <= params.A_sc <= 1.1
 
     # the fitted parameters can be used
-    top = sbm_topology(structures[1])
+    top = StructureBasedModel(structures[1])
     x = [SVector{3,Float64}(position(at)) for at in structures[1] if name(at) == "CA"]
     bb, sc = accessible_areas(SBMAccessibility(top; params), x)
     @test all(>=(0), bb)

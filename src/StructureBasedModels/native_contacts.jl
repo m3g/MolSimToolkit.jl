@@ -135,12 +135,12 @@ function _is_shadowed(
 end
 
 """
-    sbm_topology(atoms::AbstractVector{<:PDBTools.Atom}; kargs...)
-    sbm_topology(pdbfile::AbstractString; kargs...)
-    sbm_topology(positions::AbstractVector{<:AbstractVector}, resnames::AbstractVector{<:AbstractString}; kargs...)
+    StructureBasedModel(atoms::AbstractVector{<:PDBTools.Atom}; kargs...)
+    StructureBasedModel(pdbfile::AbstractString; kargs...)
+    StructureBasedModel(positions::AbstractVector{<:AbstractVector}, resnames::AbstractVector{<:AbstractString}; kargs...)
 
 Builds the topology of a Cα structure-based (Gō-like) model from a native
-structure, returning an [`SBMTopology`](@ref).
+structure, returning an [`StructureBasedModel`](@ref).
 
 The bond lengths, angles and dihedral angles of the model are those of the
 native structure, and the native contacts are those of its
@@ -169,16 +169,17 @@ distances (`method=:cutoff`, with a larger default `cutoff` of 8 Å).
 ```julia-repl
 julia> using MolSimToolkit, PDBTools, LazyArtifacts
 
-julia> top = sbm_topology(read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein"))
+julia> top = StructureBasedModel(read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein"))
 ```
 
 """
-function sbm_topology(
+function StructureBasedModel(
     atoms::AbstractVector{<:PDBTools.Atom};
     method::Symbol=:shadow,
     cutoff::Real=6.0,
     shadowing_radius::Real=1.0,
     min_sequence_distance::Integer=4,
+    contact_form::Integer=10,
     kargs...
 )
     cas = filter(at -> PDBTools.name(at) == "CA", atoms)
@@ -191,20 +192,24 @@ function sbm_topology(
     """))
     map = native_contacts(atoms; method, cutoff, shadowing_radius, min_sequence_distance)
     positions = [SVector{3,Float64}(PDBTools.position(at)) for at in cas]
-    return _sbm_topology(
+    return _with_contact_form(contact_form, _structure_based_model(
         positions,
         [PDBTools.resname(at) for at in cas],
         [PDBTools.chain(at) for at in cas],
         Int32[PDBTools.resnum(at) for at in cas],
         map;
         kargs...
-    )
+    ))
 end
 
-sbm_topology(pdbfile::AbstractString; kargs...) =
-    sbm_topology(PDBTools.read_pdb(pdbfile, "protein"); kargs...)
+# `contact_form=10` is the identity, so the common path builds nothing extra
+_with_contact_form(m::Integer, model::StructureBasedModel) =
+    m == model.contact_exponent ? model : contact_form(model, m)
 
-function sbm_topology(
+StructureBasedModel(pdbfile::AbstractString; kargs...) =
+    StructureBasedModel(PDBTools.read_pdb(pdbfile, "protein"); kargs...)
+
+function StructureBasedModel(
     positions::AbstractVector{<:AbstractVector},
     resnames::AbstractVector{<:AbstractString};
     chains::AbstractVector{<:AbstractString}=fill("A", length(positions)),
@@ -221,10 +226,10 @@ function sbm_topology(
         d = x[i] - x[j]
         dot(d, d) < c2 && push!(map, (Int32(i), Int32(j)))
     end
-    return _sbm_topology(x, resnames, chains, Int32.(resnums), map; kargs...)
+    return _structure_based_model(x, resnames, chains, Int32.(resnums), map; kargs...)
 end
 
-function _sbm_topology(
+function _structure_based_model(
     x::Vector{SVector{3,Float64}},
     resnames::AbstractVector{<:AbstractString},
     chains::AbstractVector{<:AbstractString},
@@ -286,7 +291,7 @@ function _sbm_topology(
     end
     exclusions = Tuple{Int32,Int32}[(c.i, c.j) for c in contacts]
     append!(exclusions, _bonded_exclusions(bonds, n, SMOG_CA_DEFAULTS.nrexcl))
-    return SBMTopology(
+    return StructureBasedModel(
         fill("CA", n), collect(String, resnames), collect(Int32, resnums),
         collect(String, chains), fill(1.0, n),
         bonds, angles, dihedrals, contacts, exclusions, εnc, σnc,
@@ -312,7 +317,7 @@ end
     # A larger cutoff finds more contacts
     @test length(native_contacts(ats; method=:cutoff, cutoff=8.0)) >= length(cm_cut)
 
-    top = sbm_topology(ats)
+    top = StructureBasedModel(ats)
     @test natoms(top) == length(eachresidue(ats))
     @test length(top.bonds) == natoms(top) - 1
     @test length(top.angles) == natoms(top) - 2
@@ -325,7 +330,7 @@ end
     ats2 = read_pdb(PDBTools.test_file("dimer.pdb"), "protein")
     nchains = length(unique(chain.(ats2)))
     if nchains > 1 && length(filter(at -> name(at) == "CA", ats2)) == length(eachresidue(ats2))
-        top2 = sbm_topology(ats2; warn_chain_breaks=false)
+        top2 = StructureBasedModel(ats2; warn_chain_breaks=false)
         @test length(top2.bonds) <= natoms(top2) - nchains
     end
 
@@ -335,8 +340,8 @@ end
     # produce "bonds" tens of Å long.
     gapped = read_pdb(PDBTools.test_file("2RN2_native.pdb"), "protein")
     clean = read_pdb(PDBTools.test_file("2RN2_clean.pdb"), "protein")
-    top_gapped = @test_logs (:warn,) match_mode = :any sbm_topology(gapped)
-    top_clean = sbm_topology(clean)
+    top_gapped = @test_logs (:warn,) match_mode = :any StructureBasedModel(gapped)
+    top_clean = StructureBasedModel(clean)
     @test natoms(top_gapped) == natoms(top_clean)
     @test length(top_gapped.bonds) < length(top_clean.bonds)
     @test length(top_clean.bonds) == natoms(top_clean) - 1
@@ -345,5 +350,5 @@ end
     @test all(2.8 < b.r0 < 3.95 for b in top_gapped.bonds)
     @test all(2.8 < b.r0 < 3.95 for b in top_clean.bonds)
     # the warning can be silenced
-    @test_logs sbm_topology(gapped; warn_chain_breaks=false)
+    @test_logs StructureBasedModel(gapped; warn_chain_breaks=false)
 end

@@ -43,7 +43,7 @@ function _normalize_jacobian(v::SVector{3,Float64})
 end
 
 """
-    forces!(f::Vector{<:SVector{3}}, top::SBMTopology, x::AbstractVector;
+    forces!(f::Vector{<:SVector{3}}, top::StructureBasedModel, x::AbstractVector;
             cutoff=Inf, index=SBMIndex(top))
 
 Fills `f` with the forces, in kJ/mol/Å, acting on each bead of the
@@ -55,7 +55,7 @@ against its finite differences.
 
 """
 function forces!(
-    f::Vector{SVector{3,Float64}}, top::SBMTopology, x::AbstractVector;
+    f::Vector{SVector{3,Float64}}, top::StructureBasedModel, x::AbstractVector;
     cutoff::Real=Inf, index::SBMIndex=SBMIndex(top),
 )
     n = natoms(top)
@@ -144,7 +144,7 @@ function forces!(
 end
 
 function _repulsion_forces!(
-    f::Vector{SVector{3,Float64}}, top::SBMTopology, x::AbstractVector,
+    f::Vector{SVector{3,Float64}}, top::StructureBasedModel, x::AbstractVector,
     index::SBMIndex, cutoff::Real,
 )
     n = natoms(top)
@@ -308,7 +308,7 @@ function cosolvent_forces!(
 end
 
 """
-    forces(top::SBMTopology, x::AbstractVector; cutoff=Inf, index=SBMIndex(top))
+    forces(top::StructureBasedModel, x::AbstractVector; cutoff=Inf, index=SBMIndex(top))
 
 Forces, in kJ/mol/Å, acting on each bead of the configuration `x` of the
 structure-based model `top`. See [`forces!`](@ref) for the in-place version,
@@ -317,7 +317,7 @@ which also returns the energy.
 ## Example
 
 ```julia-repl
-julia> top = sbm_topology("native.pdb");
+julia> top = StructureBasedModel("native.pdb");
 
 julia> x, _ = read_gro("native.gro");
 
@@ -325,7 +325,7 @@ julia> f = forces(top, x);
 ```
 
 """
-function forces(top::SBMTopology, x::AbstractVector; kargs...)
+function forces(top::StructureBasedModel, x::AbstractVector; kargs...)
     f = [zero(SVector{3,Float64}) for _ in 1:natoms(top)]
     forces!(f, top, x; kargs...)
     return f
@@ -333,7 +333,7 @@ end
 
 @testitem "SBM forces" begin
     using MolSimToolkit
-    using MolSimToolkit.StructureBasedModels: SBMIndex, SBMTopology, forces, forces!,
+    using MolSimToolkit.StructureBasedModels: SBMIndex, StructureBasedModel, forces, forces!,
         cosolvent_forces!, _init_cosolvent, natoms, energy
     using PDBTools
     using LazyArtifacts
@@ -342,7 +342,7 @@ end
     using Random: Xoshiro
 
     ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
-    top = sbm_topology(ats)
+    top = StructureBasedModel(ats)
     xnat = [SVector{3,Float64}(position(at)) for at in ats if name(at) == "CA"]
     n = length(xnat)
     index = SBMIndex(top)
@@ -369,7 +369,7 @@ end
     end
 
     # every term separately, so that an error in one cannot be hidden by the others
-    reduced(which) = SBMTopology(
+    reduced(which) = StructureBasedModel(
         top.names, top.resnames, top.resnums, top.chains, top.masses,
         which == :bonds ? top.bonds : similar(top.bonds, 0),
         which == :angles ? top.angles : similar(top.angles, 0),

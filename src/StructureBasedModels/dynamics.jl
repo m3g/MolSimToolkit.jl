@@ -14,7 +14,7 @@
 #
 
 """
-    SBMDynamics(top::SBMTopology, x0::AbstractVector; kargs...)
+    SBMDynamics(top::StructureBasedModel, x0::AbstractVector; kargs...)
 
 Langevin-dynamics sampler of the structure-based model `top`, starting from the
 configuration `x0` (a vector of 3D positions, in Å).
@@ -43,7 +43,7 @@ julia> traj = simulate!(dyn; nsteps=10^6, nequil=10^5, nsample=1000);
 
 """
 mutable struct SBMDynamics{C,R<:Random.AbstractRNG}
-    const top::SBMTopology
+    const top::StructureBasedModel
     const index::SBMIndex
     const x::Vector{SVector{3,Float64}}
     const v::Vector{SVector{3,Float64}}
@@ -61,7 +61,7 @@ mutable struct SBMDynamics{C,R<:Random.AbstractRNG}
 end
 
 function SBMDynamics(
-    top::SBMTopology, x0::AbstractVector;
+    top::StructureBasedModel, x0::AbstractVector;
     temperature::Real=120.0,
     cosolvent=nothing,
     dt::Real=0.005,
@@ -289,7 +289,7 @@ _reset_statistics!(dyn::SBMDynamics) = dyn
     using Statistics: mean
 
     ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
-    top = sbm_topology(ats)
+    top = StructureBasedModel(ats)
     x = [SVector{3,Float64}(position(at)) for at in ats if name(at) == "CA"]
 
     dyn = SBMDynamics(top, x; temperature=150.0, dt=0.005, seed=1)

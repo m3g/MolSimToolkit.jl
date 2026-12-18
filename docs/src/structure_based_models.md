@@ -41,14 +41,8 @@ MolSimToolkit.StructureBasedModels
 ## Building a model
 
 ```@docs
-sbm_topology
+StructureBasedModel
 native_contacts
-contact_form
-SBMTopology
-SBMBond
-SBMAngle
-SBMDihedral
-SBMContact
 ```
 
 The topology is built from a native structure, with the native contacts
@@ -57,7 +51,7 @@ determined by default with the shadow map, as SMOG 2 does:
 ```@example sbm
 using MolSimToolkit, PDBTools, LazyArtifacts
 atoms = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
-top = sbm_topology(atoms)
+top = StructureBasedModel(atoms)
 ```
 
 In the native structure every bonded term sits at its minimum and every contact
@@ -412,7 +406,7 @@ transfer_free_energy(atoms, "urea"; model=PDBTools.Accessibility)   # all-atom
 ```
 
 ```@docs
-transfer_free_energy(::SBMTopology, ::AbstractVector, ::AbstractString)
+transfer_free_energy(::StructureBasedModel, ::AbstractVector, ::AbstractString)
 ```
 
 ### Simulating in a cosolvent solution

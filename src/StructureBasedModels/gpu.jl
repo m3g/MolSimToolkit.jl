@@ -15,7 +15,7 @@
     sbm_gpu_batch(remds; precision=Float32, threads_per_block=32)
 
 Builds a batched GPU sampler from a vector of [`SBMReplicaExchange`](@ref)
-objects that share a single [`SBMTopology`](@ref), typically one per cosolvent
+objects that share a single [`StructureBasedModel`](@ref), typically one per cosolvent
 condition. Requires CUDA.jl to be loaded and a functional device.
 
 Every replica of every ladder becomes one CUDA thread block, and all of them

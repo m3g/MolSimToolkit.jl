@@ -33,7 +33,7 @@ function temperature_ladder(tmin::Real, tmax::Real, nreplicas::Integer)
 end
 
 """
-    SBMReplicaExchange(top::SBMTopology, x0::AbstractVector, temperatures; kargs...)
+    SBMReplicaExchange(top::StructureBasedModel, x0::AbstractVector, temperatures; kargs...)
 
 A replica-exchange Monte-Carlo simulation of the structure-based model `top`,
 with one replica at each of the `temperatures`, all starting from the
@@ -53,7 +53,7 @@ configuration `x0`. Run it with [`simulate!`](@ref).
 ## Example
 
 ```julia-repl
-julia> top = sbm_topology("native.pdb");
+julia> top = StructureBasedModel("native.pdb");
 
 julia> x, _ = read_gro("native.gro");
 
@@ -83,7 +83,7 @@ struct SBMReplicaExchange{S,R<:Random.AbstractRNG}
 end
 
 function SBMReplicaExchange(
-    top::SBMTopology, x0::AbstractVector, temperatures::AbstractVector{<:Real};
+    top::StructureBasedModel, x0::AbstractVector, temperatures::AbstractVector{<:Real};
     nexchange::Integer=10,
     parallel::Bool=true,
     seed=nothing,
@@ -389,7 +389,7 @@ end
     @test_throws ArgumentError temperature_ladder(200, 100, 5)
 
     ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
-    top = sbm_topology(ats)
+    top = StructureBasedModel(ats)
     x0 = [SVector{3,Float64}(position(at)) for at in ats if name(at) == "CA"]
 
     # a narrow ladder, so that the energy distributions overlap and the

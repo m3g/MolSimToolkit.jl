@@ -64,7 +64,7 @@ end
     read_smog_topology(filename::AbstractString)
 
 Reads a structure-based model topology from a SMOG/GROMACS topology file
-(`.top`), returning an [`SBMTopology`](@ref).
+(`.top`), returning an [`StructureBasedModel`](@ref).
 
 Only the subset of the GROMACS topology format that SMOG writes is supported:
 harmonic bonds and angles (`func 1`), periodic dihedrals (`func 1`), 12-10
@@ -179,7 +179,7 @@ function read_smog_topology(filename::AbstractString)
     # here only knows about the exclusion list.
     append!(exclusions, _bonded_exclusions(bonds, n, _nrexcl(sections)))
 
-    return SBMTopology(
+    return StructureBasedModel(
         names, resnames, resnums, chains, masses,
         bonds, angles, dihedrals, contacts, exclusions, εnc, σnc,
     )
@@ -232,14 +232,14 @@ function _bonded_exclusions(bonds::AbstractVector{SBMBond}, n::Integer, nrexcl::
 end
 
 """
-    write_smog_topology(filename::AbstractString, top::SBMTopology)
+    write_smog_topology(filename::AbstractString, top::StructureBasedModel)
 
 Writes `top` to `filename` in the SMOG/GROMACS topology format, such that the
 model can be simulated with GROMACS (with the SMOG `table.xvg` tabulated
 potentials). Returns `filename`.
 
 """
-function write_smog_topology(filename::AbstractString, top::SBMTopology)
+function write_smog_topology(filename::AbstractString, top::StructureBasedModel)
     nrexcl = SMOG_CA_DEFAULTS.nrexcl
     open(expanduser(filename), "w") do io
         println(io, "; Structure-based topology file written by MolSimToolkit $(MolSimToolkit.version)")
@@ -310,7 +310,7 @@ function read_gro(filename::AbstractString)
 end
 
 """
-    write_gro(filename::AbstractString, top::SBMTopology, positions; sides=nothing, title="SBM")
+    write_gro(filename::AbstractString, top::StructureBasedModel, positions; sides=nothing, title="SBM")
 
 Writes the coordinates of a structure-based model to a GROMACS `.gro` file
 (converting from Å to nm). If `sides` is `nothing`, a cubic box large enough to
@@ -318,7 +318,7 @@ contain the structure with a 2 nm margin is written. Returns `filename`.
 
 """
 function write_gro(
-    filename::AbstractString, top::SBMTopology, positions::AbstractVector;
+    filename::AbstractString, top::StructureBasedModel, positions::AbstractVector;
     sides=nothing, title="SBM",
 )
     n = natoms(top)
@@ -358,7 +358,7 @@ end
     @test c12 ≈ 0.464583774e-2 rtol = 1e-6
 
     # a minimal four-bead topology, written and read back
-    top = sbm_topology(
+    top = StructureBasedModel(
         [SVector(0.0, 0.0, 0.0), SVector(3.8, 0.0, 0.0), SVector(3.8, 3.8, 0.0), SVector(0.0, 3.8, 0.0)],
         ["ALA", "GLY", "LEU", "SER"],
     )

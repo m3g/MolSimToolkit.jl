@@ -1,5 +1,5 @@
 #
-# Packing of an SBMTopology, an SBMAccessibility and the per-replica state into
+# Packing of an StructureBasedModel, an SBMAccessibility and the per-replica state into
 # flat device arrays.
 #
 # Everything the kernels read about the model lives in exactly two arrays -- one
@@ -71,7 +71,7 @@ struct SBMPhys{T}
     hascos::Bool
 end
 
-function SBMPhys{T}(top::SBM.SBMTopology, cutoff::Real, p::NTuple{3}, maxcs::Integer,
+function SBMPhys{T}(top::SBM.StructureBasedModel, cutoff::Real, p::NTuple{3}, maxcs::Integer,
                     acc::Union{Nothing,SBM.SBMAccessibility}, hascos::Bool) where {T}
     m = top.contact_exponent
     pa = acc === nothing ? SBM.SBMAccessibilityParameters() : acc.params
@@ -90,7 +90,7 @@ end
 # which case the accessibility blocks are filled with zeros but still present,
 # so that the kernels need no separate code path for a run without cosolvent.
 #
-function pack_topology(::Type{T}, top::SBM.SBMTopology, index::SBM.SBMIndex,
+function pack_topology(::Type{T}, top::SBM.StructureBasedModel, index::SBM.SBMIndex,
                        acc::Union{Nothing,SBM.SBMAccessibility}) where {T}
     nb = SBM.natoms(top)
     nbonds = length(top.bonds); nangles = length(top.angles)

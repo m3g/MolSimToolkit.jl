@@ -21,7 +21,7 @@ structure-based model literature (T ≈ 100-130) are recovered.
 const boltzmann_constant = 0.0083144626
 
 """
-    SBMSimulation(top::SBMTopology, x0::AbstractVector; temperature=120.0, kargs...)
+    SBMSimulation(top::StructureBasedModel, x0::AbstractVector; temperature=120.0, kargs...)
 
 A Monte-Carlo simulation of the structure-based model `top`, starting from the
 configuration `x0` (a vector of 3D positions, in Å). Run it with
@@ -61,7 +61,7 @@ configuration `x0` (a vector of 3D positions, in Å). Run it with
 ## Example
 
 ```julia-repl
-julia> top = sbm_topology("native.pdb");
+julia> top = StructureBasedModel("native.pdb");
 
 julia> x, _ = read_gro("native.gro");
 
@@ -72,7 +72,7 @@ julia> traj = simulate!(sim; nsweeps=10^4)
 
 """
 mutable struct SBMSimulation{C,R<:Random.AbstractRNG}
-    const top::SBMTopology
+    const top::StructureBasedModel
     const index::SBMIndex
     const x::Vector{SVector{3,Float64}}
     energy::Float64
@@ -95,7 +95,7 @@ mutable struct SBMSimulation{C,R<:Random.AbstractRNG}
 end
 
 function SBMSimulation(
-    top::SBMTopology, x0::AbstractVector;
+    top::StructureBasedModel, x0::AbstractVector;
     temperature::Real=120.0,
     cosolvent=nothing,
     cutoff::Real=Inf,
@@ -559,7 +559,7 @@ end
     using StaticArrays: SVector
 
     ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
-    top = sbm_topology(ats)
+    top = StructureBasedModel(ats)
     x0 = [SVector{3,Float64}(position(at)) for at in ats if name(at) == "CA"]
 
     # The running energy must follow the energy computed from scratch

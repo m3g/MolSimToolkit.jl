@@ -6,7 +6,7 @@
 
 mutable struct SBMCUDABatch{T,R}
     const remds::Vector{R}
-    const top::SBM.SBMTopology
+    const top::SBM.StructureBasedModel
     const nb::Int
     const nlad::Int
     const nrepl::Int
@@ -80,7 +80,7 @@ function SBM.sbm_gpu_batch(
     """))
     top = remds[1].replicas[1].top
     all(r -> all(s -> s.top === top, r.replicas), remds) || throw(ArgumentError("""\n
-        All the replicas of a GPU batch must share one SBMTopology object.
+        All the replicas of a GPU batch must share one StructureBasedModel object.
 
     """))
     nrepl = length(remds[1].replicas)

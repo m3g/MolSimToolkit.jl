@@ -26,8 +26,10 @@ using Printf: @printf, @sprintf
 using TestItems: @testitem
 using ProgressMeter: Progress, next!
 
-export SBMTopology, SBMBond, SBMAngle, SBMDihedral, SBMContact
-export sbm_topology, native_contacts, contact_form
+# The model is the entry point: SBMBond, SBMAngle, SBMDihedral and SBMContact
+# are storage inside it and are never built by hand, and `contact_form` is a
+# keyword of its constructor.
+export StructureBasedModel, native_contacts
 export read_smog_topology, write_smog_topology, read_gro, write_gro
 export energy, energy_components, fraction_of_native_contacts, radius_of_gyration
 export forces, forces!

@@ -77,30 +77,31 @@ struct SBMContact
 end
 
 """
-    SBMTopology
+    StructureBasedModel
 
 Parameters of a structure-based (Gō-like) model. Construct it from a structure
-with [`sbm_topology`](@ref), or read it from a SMOG/GROMACS topology file with
+with [`StructureBasedModel`](@ref), or read it from a SMOG/GROMACS topology file with
 [`read_smog_topology`](@ref).
 
 ## Fields
 
 - `names`, `resnames`, `resnums`, `chains`, `masses`: per-bead identification.
-- `bonds`, `angles`, `dihedrals`: bonded terms ([`SBMBond`](@ref),
-  [`SBMAngle`](@ref), [`SBMDihedral`](@ref)).
-- `contacts`: native contacts ([`SBMContact`](@ref)).
+- `bonds`, `angles`, `dihedrals`: bonded terms, as vectors of `SBMBond`,
+  `SBMAngle` and `SBMDihedral`. These hold the indices and the parameters of
+  one term each; they are built with the model and are not constructed by hand.
+- `contacts`: native contacts, as a vector of `SBMContact`.
 - `exclusions`: pairs excluded from the non-native repulsion (the native
   contacts and the bonded neighbors within `nrexcl` bonds).
 - `εnc`, `σnc`: the non-native repulsion `E = εnc*(σnc/r)^12`, applied to every
   pair that is not excluded.
 - `contact_exponent`: attractive exponent of the native-contact potential, `10`
   for the standard SMOG 12-10 form (the default) or `6` for the 12-6 variant;
-  set it with [`contact_form`](@ref).
+  set it with the `contact_form` keyword of the constructor.
 
 Lengths are in Å, energies in kJ/mol and angles in radians.
 
 """
-struct SBMTopology
+struct StructureBasedModel
     names::Vector{String}
     resnames::Vector{String}
     resnums::Vector{Int32}
@@ -120,33 +121,33 @@ struct SBMTopology
 end
 
 # Keeps the 12-10 form as the default, so that every existing call is unchanged
-SBMTopology(
+StructureBasedModel(
     names, resnames, resnums, chains, masses,
     bonds, angles, dihedrals, contacts, exclusions, εnc, σnc,
-) = SBMTopology(
+) = StructureBasedModel(
     names, resnames, resnums, chains, masses,
     bonds, angles, dihedrals, contacts, exclusions, εnc, σnc, 10,
 )
 
 """
-    natoms(top::SBMTopology)
+    natoms(top::StructureBasedModel)
 
 Number of beads (sites) of the model.
 
 """
-natoms(top::SBMTopology) = length(top.names)
+natoms(top::StructureBasedModel) = length(top.names)
 
 """
-    ncontacts(top::SBMTopology)
+    ncontacts(top::StructureBasedModel)
 
 Number of native contacts of the model.
 
 """
-ncontacts(top::SBMTopology) = length(top.contacts)
+ncontacts(top::StructureBasedModel) = length(top.contacts)
 
-function Base.show(io::IO, ::MIME"text/plain", top::SBMTopology)
+function Base.show(io::IO, ::MIME"text/plain", top::StructureBasedModel)
     print(io, chomp("""
-    SBMTopology with $(natoms(top)) beads and $(ncontacts(top)) native contacts.
+    StructureBasedModel with $(natoms(top)) beads and $(ncontacts(top)) native contacts.
         bonds: $(length(top.bonds))
         angles: $(length(top.angles))
         dihedrals: $(length(top.dihedrals))
@@ -168,7 +169,7 @@ struct SBMIndex
     excluded::Vector{Vector{Int32}}    # sorted list of beads excluded from the repulsion
 end
 
-function SBMIndex(top::SBMTopology)
+function SBMIndex(top::StructureBasedModel)
     n = natoms(top)
     bonds = [Int32[] for _ in 1:n]
     angles = [Int32[] for _ in 1:n]
@@ -218,9 +219,10 @@ isexcluded(index::SBMIndex, i::Integer, j::Integer) = insorted(Int32(j), index.e
 # here from the nm/kJ/mol units of the SMOG topology files).
 #
 """
-    contact_form(top::SBMTopology, m::Integer)
+    StructureBasedModels.contact_form(model::StructureBasedModel, m::Integer)
 
-A copy of `top` with the attractive exponent of the native-contact potential set
+Internal: reached as the `contact_form` keyword of
+[`StructureBasedModel`](@ref). A copy of `model` with the attractive exponent of the native-contact potential set
 to `m`: `10` for the standard SMOG 12-10 form or `6` for the 12-6 variant. Both
 have their minimum at σ with depth ε, so the native-state energy is unchanged;
 only the width of the wells differs.
@@ -230,7 +232,7 @@ without tabulated potentials, and is provided so that a model can be compared
 against one.
 
 """
-contact_form(top::SBMTopology, m::Integer) = SBMTopology(
+contact_form(top::StructureBasedModel, m::Integer) = StructureBasedModel(
     top.names, top.resnames, top.resnums, top.chains, top.masses,
     top.bonds, top.angles, top.dihedrals, top.contacts, top.exclusions,
     top.εnc, top.σnc, Int(m),
@@ -246,11 +248,11 @@ const SMOG_CA_DEFAULTS = (
     nrexcl=3,
 )
 
-@testitem "SBMTopology basics" begin
+@testitem "StructureBasedModel basics" begin
     using MolSimToolkit
     using MolSimToolkit.StructureBasedModels: SBMBond, SBMAngle, SBMDihedral, SBMContact,
-        SBMTopology, SBMIndex, isexcluded, natoms, ncontacts
-    top = SBMTopology(
+        StructureBasedModel, SBMIndex, isexcluded, natoms, ncontacts
+    top = StructureBasedModel(
         ["CA", "CA", "CA", "CA"],
         ["ALA", "GLY", "LEU", "SER"],
         Int32[1, 2, 3, 4],
@@ -277,15 +279,21 @@ end
 
 @testitem "SBM contact form" begin
     using MolSimToolkit, PDBTools, LazyArtifacts, StaticArrays, Random
-    using MolSimToolkit.StructureBasedModels: SBMIndex, energy_components, forces
+    using MolSimToolkit.StructureBasedModels: SBMIndex, energy_components, forces,
+        contact_form
 
     ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
-    t10 = sbm_topology(ats; warn_chain_breaks=false)
+    t10 = StructureBasedModel(ats; warn_chain_breaks=false)
     t6 = contact_form(t10, 6)
     x = [SVector{3,Float64}(position(at)) for at in ats if PDBTools.name(at) == "CA"]
 
     @test t10.contact_exponent == 10
     @test t6.contact_exponent == 6
+    # the constructor keyword is the public way in, and gives the same model
+    kw6 = StructureBasedModel(ats; warn_chain_breaks=false, contact_form=6)
+    @test kw6.contact_exponent == 6
+    @test kw6.contacts == t6.contacts && kw6.bonds == t6.bonds
+    @test StructureBasedModel(ats; warn_chain_breaks=false, contact_form=10).contact_exponent == 10
     # everything other than the exponent is carried over unchanged
     @test t6.contacts === t10.contacts
     @test t6.bonds === t10.bonds
