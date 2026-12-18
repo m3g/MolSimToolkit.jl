@@ -189,7 +189,7 @@ checkpointing leaves the previous checkpoint intact.
 ## Example
 
 ```julia-repl
-julia> remd = SBMReplicaExchange(top, x0, temperature_ladder(130, 210, 16));
+julia> remd = SBMReplicaExchange(top, x0, 130, 210, 16);
 
 julia> write_checkpoint("run.ckp", remd; sweep=100_000)
 
@@ -356,6 +356,7 @@ function _read_checkpoint!(io::IO, sim, path::AbstractString)
 end
 
 @testitem "SBM checkpointing" begin
+    using MolSimToolkit.StructureBasedModels: sweep!, step!
     using MolSimToolkit
     using MolSimToolkit.StructureBasedModels: total_energy, attempt_exchanges!,
         temperature_ladder, propagate!, write_checkpoint, read_checkpoint!

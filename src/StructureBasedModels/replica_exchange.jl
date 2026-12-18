@@ -5,26 +5,13 @@
 # with conformations equilibrated at high temperature.
 #
 
-"""
-    temperature_ladder(tmin::Real, tmax::Real, nreplicas::Integer)
-
-Geometric ladder of `nreplicas` temperatures between `tmin` and `tmax`, the
-usual choice for replica-exchange simulations, for which the acceptance of the
-exchanges is approximately uniform along the ladder.
-
-## Example
-
-```julia-repl
-julia> temperature_ladder(100, 200, 5)
-5-element Vector{Float64}:
- 100.0
- 118.92071150027211
- 141.4213562373095
- 168.17928305074294
- 200.0
-```
-
-"""
+#
+# Internal. Geometric ladder of `nreplicas` temperatures between `tmin` and
+# `tmax`, the usual choice for replica exchange, for which the acceptance of
+# the exchanges is approximately uniform along the ladder. Reached through
+# `SBMReplicaExchange(model, x0, tmin, tmax, nreplicas)`, which is where a user
+# meets it; a custom ladder goes in as a vector instead.
+#
 function temperature_ladder(tmin::Real, tmax::Real, nreplicas::Integer)
     nreplicas >= 2 || throw(ArgumentError("At least two replicas are needed, got $nreplicas"))
     0 < tmin < tmax || throw(ArgumentError("Expected 0 < tmin < tmax, got tmin=$tmin and tmax=$tmax"))
@@ -53,11 +40,13 @@ configuration `x0`. Run it with [`simulate!`](@ref).
 ## Example
 
 ```julia-repl
-julia> top = StructureBasedModel("native.pdb");
+julia> atoms = read_pdb("native.pdb", "protein");
 
-julia> x, _ = read_gro("native.gro");
+julia> top = StructureBasedModel(atoms);
 
-julia> remd = SBMReplicaExchange(top, x, temperature_ladder(100, 250, 8))
+julia> x = [SVector{3,Float64}(position(at)) for at in atoms if PDBTools.name(at) == "CA"];
+
+julia> remd = SBMReplicaExchange(top, x, 100, 250, 8)
 
 julia> trajectories = simulate!(remd; nsweeps=10^4, nequil=10^3)
 ```
@@ -105,6 +94,38 @@ function SBMReplicaExchange(
         Random.Xoshiro(base), zeros(Int, nreplicas - 1), zeros(Int, nreplicas - 1),
         collect(Int, 1:nreplicas), Vector{Vector{Int}}(),
     )
+end
+
+"""
+    SBMReplicaExchange(top::StructureBasedModel, x0, tmin::Real, tmax::Real, nreplicas::Integer; kargs...)
+
+Builds the ladder from its ends: `nreplicas` temperatures spaced geometrically
+between `tmin` and `tmax`, which is the usual choice for replica exchange
+because it makes the acceptance of the exchanges roughly uniform along the
+ladder.
+
+This is the form to use unless there is a reason not to. Pass a vector of
+temperatures instead to set the ladder yourself -- a ladder refined around a
+transition, for instance, or one produced by an adaptive scheme.
+
+## Example
+
+```julia-repl
+julia> remd = SBMReplicaExchange(model, x, 100, 250, 8);
+
+julia> remd.temperatures
+8-element Vector{Float64}:
+ 100.0
+ ⋮
+ 250.0
+```
+
+"""
+function SBMReplicaExchange(
+    top::StructureBasedModel, x0::AbstractVector,
+    tmin::Real, tmax::Real, nreplicas::Integer; kargs...
+)
+    return SBMReplicaExchange(top, x0, temperature_ladder(tmin, tmax, nreplicas); kargs...)
 end
 
 nreplicas(remd::SBMReplicaExchange) = length(remd.replicas)
@@ -372,6 +393,7 @@ function simulate!(
 end
 
 @testitem "SBM replica exchange" begin
+    using MolSimToolkit.StructureBasedModels: energy
     using MolSimToolkit
     using MolSimToolkit.StructureBasedModels: total_energy, attempt_exchanges!,
         nreplicas, exchange_ratio, temperature_ladder

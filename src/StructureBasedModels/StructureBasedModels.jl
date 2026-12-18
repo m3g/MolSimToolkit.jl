@@ -26,24 +26,22 @@ using Printf: @printf, @sprintf
 using TestItems: @testitem
 using ProgressMeter: Progress, next!
 
-# The model is the entry point: SBMBond, SBMAngle, SBMDihedral and SBMContact
-# are storage inside it and are never built by hand, and `contact_form` is a
-# keyword of its constructor.
+# What a user of this module does: build a model, build a simulation of it,
+# run it, read the trajectories. Everything that only the implementation or a
+# development script needs -- the energy and force kernels, the move and sweep
+# primitives, the checkpoint readers and writers, the GPU batch, the
+# coarse-grained accessibility internals -- is reachable as
+# `StructureBasedModels.name` and is not exported.
 export StructureBasedModel, native_contacts
-export read_smog_topology, write_smog_topology, read_gro, write_gro
-export energy, energy_components, fraction_of_native_contacts, radius_of_gyration
-export forces, forces!
-export SBMSimulation, SBMTrajectory, simulate!, sweep!, acceptance_ratio
-export SBMDynamics, step!, kinetic_energy, instantaneous_temperature
-export SBMReplicaExchange, temperature_ladder, exchange_ratio
+export fraction_of_native_contacts, radius_of_gyration
+export SBMSimulation, SBMTrajectory, simulate!, acceptance_ratio
+export SBMDynamics
+export SBMReplicaExchange, exchange_ratio
 export exchange_matrix, replica_path, occupancy_matrix
-export write_checkpoint, read_checkpoint!
-export sbm_gpu_batch, gpu_available, resync!
 export SBMAccessibility, SBMAccessibilityParameters, SBMCosolvent
-export accessible_areas, virtual_cb, fit_accessibility, all_atom_areas
 
 include("./topology.jl")
-include("./smog.jl")
+include("./GromacsInterface.jl")
 include("./native_contacts.jl")
 include("./energy.jl")
 include("./montecarlo.jl")

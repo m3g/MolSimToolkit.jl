@@ -58,6 +58,13 @@ export dihedral, dihedrals
 # PDBTools.hydrogen_bonds is overloaded and reexported here
 import PDBTools.hydrogen_bonds
 export hydrogen_bonds
+
+# PDBTools.sasa_particles is overloaded for the coarse-grained structure-based
+# model (see StructureBasedModels) and reexported here, for the same reason
+# hydrogen_bonds is: a method added to someone else's function is only usable if
+# the function is in scope.
+import PDBTools.sasa_particles
+export sasa_particles
 export hydrogen_bond_occupancy, HydrogenBondOccupancy, HBond
 
 # Reexported from ProteinSecondaryStructures for convenience

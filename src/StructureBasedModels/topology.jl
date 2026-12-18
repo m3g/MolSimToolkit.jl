@@ -80,8 +80,9 @@ end
     StructureBasedModel
 
 Parameters of a structure-based (Gō-like) model. Construct it from a structure
-with [`StructureBasedModel`](@ref), or read it from a SMOG/GROMACS topology file with
-[`read_smog_topology`](@ref).
+with [`StructureBasedModel`](@ref), or read it from a SMOG/GROMACS topology
+file with `read_smog_topology`, from
+[`StructureBasedModels.GromacsInterface`](@ref).
 
 ## Fields
 
@@ -167,6 +168,50 @@ struct SBMIndex
     dihedrals::Vector{Vector{Int32}}
     contacts::Vector{Vector{Int32}}
     excluded::Vector{Vector{Int32}}    # sorted list of beads excluded from the repulsion
+end
+
+#
+# Pairs excluded from the non-native repulsion: every pair of beads separated by
+# at most `nrexcl` bonds. Lives here rather than in the GROMACS interface
+# because it defines the model itself -- the SMOG writer only reports it.
+#
+#
+# All pairs separated by up to `nrexcl` bonds, which GROMACS excludes implicitly
+# from the non-bonded interactions.
+#
+function _bonded_exclusions(bonds::AbstractVector{SBMBond}, n::Integer, nrexcl::Integer)
+    exclusions = Tuple{Int32,Int32}[]
+    nrexcl < 1 && return exclusions
+    neighbors = [Int32[] for _ in 1:n]
+    for b in bonds
+        push!(neighbors[b.i], b.j)
+        push!(neighbors[b.j], b.i)
+    end
+    # breadth-first search up to nrexcl bonds from each bead
+    reached = Int32[]
+    frontier = Int32[]
+    next = Int32[]
+    for i in 1:n
+        empty!(reached)
+        empty!(frontier)
+        push!(frontier, Int32(i))
+        push!(reached, Int32(i))
+        for _ in 1:nrexcl
+            empty!(next)
+            for a in frontier, b in neighbors[a]
+                if !(b in reached)
+                    push!(reached, b)
+                    push!(next, b)
+                end
+            end
+            isempty(next) && break
+            copy!(frontier, next)
+        end
+        for j in reached
+            j > i && push!(exclusions, (Int32(i), j))
+        end
+    end
+    return exclusions
 end
 
 function SBMIndex(top::StructureBasedModel)
@@ -278,6 +323,7 @@ const SMOG_CA_DEFAULTS = (
 end
 
 @testitem "SBM contact form" begin
+    using MolSimToolkit.StructureBasedModels: energy
     using MolSimToolkit, PDBTools, LazyArtifacts, StaticArrays, Random
     using MolSimToolkit.StructureBasedModels: SBMIndex, energy_components, forces,
         contact_form

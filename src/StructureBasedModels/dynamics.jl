@@ -280,6 +280,7 @@ _exchange_cosolvent!(a::SBMDynamics{SBMCosolventState}, b::SBMDynamics{SBMCosolv
 _reset_statistics!(dyn::SBMDynamics) = dyn
 
 @testitem "SBM dynamics" begin
+    using MolSimToolkit.StructureBasedModels: energy, sweep!, temperature_ladder
     using MolSimToolkit
     using MolSimToolkit.StructureBasedModels: step!, kinetic_energy, total_energy,
         instantaneous_temperature, boltzmann_constant, temperature!, propagate!

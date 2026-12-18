@@ -10,75 +10,9 @@
 # natural unit: it owns the replicas of several `SBMReplicaExchange` objects at
 # once, which must all share one topology.
 #
-
-"""
-    sbm_gpu_batch(remds; precision=Float32, threads_per_block=32)
-
-Builds a batched GPU sampler from a vector of [`SBMReplicaExchange`](@ref)
-objects that share a single [`StructureBasedModel`](@ref), typically one per cosolvent
-condition. Requires CUDA.jl to be loaded and a functional device.
-
-Every replica of every ladder becomes one CUDA thread block, and all of them
-advance their own Markov chain in a single kernel, so the whole campaign runs in
-one process on one device. The replicas may differ in temperature, in cosolvent
-identity and concentration, and in starting configuration; they may not differ
-in topology.
-
-`precision` is the type used for the Monte-Carlo inner loop. `Float32` is the
-reason to use a GPU at all: consumer cards run double precision at 1/64 of the
-single-precision rate, and in `Float64` a batched kernel is *slower* than a
-many-core CPU on a model this small. Accuracy is not left to chance -- see
-[`resync!`](@ref): the running energy and the burial coordinates are recomputed
-exactly, in `Float64`, before every exchange attempt, so single-precision error
-can accumulate over at most `nexchange` sweeps.
-
-`threads_per_block` should be left at its default: one warp needs no barrier,
-and the kernel is barrier-bound, so 32 measures faster than 64, 128 or 256.
-
-`simulate!` on the result takes the same arguments as it does on an
-[`SBMReplicaExchange`](@ref), plus `resync_every`, the number of exchange
-intervals between exact recomputations (default 1, i.e. every exchange).
-
-## Example
-
-```julia
-using MolSimToolkit, CUDA
-
-remds = [SBMReplicaExchange(top, x0, ladder; cosolvent=c) for c in conditions]
-batch = sbm_gpu_batch(remds)
-trajs = simulate!(batch; nsweeps=10^6, nequil=10^5, nsample=200)
-```
-
-On return the final state of every replica is written back into the
-`SBMSimulation` objects of `remds`, so [`write_checkpoint`](@ref) and every
-analysis function work unchanged on a run that was produced on the GPU.
-
-"""
-function sbm_gpu_batch(args...; kargs...)
-    throw(ArgumentError("""\n
-        sbm_gpu_batch requires CUDA.jl. Load it first:
-
-            using CUDA, MolSimToolkit
-
-        and check that `CUDA.functional()` returns true.
-
-    """))
-end
-
-"""
-    resync!(batch)
-
-Recomputes, exactly and in `Float64`, the virtual Cβ positions, the burial
-coordinates and the total energy of every replica of a GPU `batch` from its
-current coordinates, and stores them back in the batch's working precision.
-
-[`simulate!`](@ref) calls this before every exchange attempt, which is what
-bounds the single-precision error of the Monte-Carlo inner loop: the running
-quantities are never carried for more than `nexchange` sweeps. It costs a small
-fraction of one exchange interval, so there is no reason to call it less often.
-
-"""
-function resync! end
+# The user-facing form of this is `simulate!(remds; gpu=true)`: the batch, its
+# size and the device query are all internal.
+#
 
 #
 # Filled in by the extension's `__init__`. A `Ref` rather than a method the
@@ -87,22 +21,250 @@ function resync! end
 #
 const _gpu_functional = Ref{Any}(nothing)
 
-"""
-    gpu_available()
-
-Returns `true` if a GPU batch can be built: CUDA.jl is loaded and
-`CUDA.functional()`.
-
-"""
+#
+# Internal. `true` if a GPU batch can be built: CUDA.jl is loaded and
+# `CUDA.functional()`. Answers `false` rather than throwing when CUDA.jl is
+# absent, so it can be used in a condition; `_gpu_require()` is what turns a
+# request for the GPU into an error that says which of the two is missing.
+#
 gpu_available() = _gpu_functional[] === nothing ? false : _gpu_functional[]()::Bool
+
+#
+# Internal. Throws if a GPU run was asked for and cannot be given, telling the
+# two failures apart: CUDA.jl not loaded is a missing `using`, while a loaded
+# CUDA.jl that is not functional is a driver or device problem. Conflating them
+# sends the user to fix the wrong thing.
+#
+function _gpu_require()
+    if _gpu_functional[] === nothing
+        throw(ArgumentError("""\n
+            A GPU run was requested (`gpu=true`), but CUDA.jl is not loaded.
+            Load it before MolSimToolkit, or in the same session:
+
+                using CUDA, MolSimToolkit
+
+            With `gpu=false` (the default) the same run goes to the CPU sampler.
+
+        """))
+    elseif !(_gpu_functional[]()::Bool)
+        throw(ArgumentError("""\n
+            A GPU run was requested (`gpu=true`) and CUDA.jl is loaded, but
+            `CUDA.functional()` returned false: no usable device was found.
+            Check `CUDA.versioninfo()` for the driver and the device.
+
+            With `gpu=false` (the default) the same run goes to the CPU sampler.
+
+        """))
+    end
+    return nothing
+end
+
+#
+# Internal. How a campaign maps onto the device. Built by the extension, which
+# is where the CUDA attributes are; printed here, which is where the reader of
+# the report is. `ladders_per_batch` is the only field `simulate!` acts on --
+# the rest exists to be shown, because the question "is this campaign the right
+# size for this GPU?" is answerable only with numbers.
+#
+struct SBMGPUPlan
+    device::String
+    nsm::Int
+    nladders::Int
+    nreplicas::Int
+    nblocks::Int
+    nthreads::Int
+    shmem::Int
+    blocks_per_sm::Int
+    ladders_per_batch::Int
+    nbatches::Int
+    batch_bytes::Int
+    free_bytes::Int
+    total_bytes::Int
+end
+
+# resident blocks the device can hold at once: one full wave
+_resident_capacity(p::SBMGPUPlan) = p.nsm * p.blocks_per_sm
+
+_mib(b) = @sprintf("%.1f MiB", b / 1024^2)
+
+#
+# Ladder counts that end on a full wave. The device runs `capacity` blocks at a
+# time, so a campaign of `nblocks` blocks takes `ceil(nblocks/capacity)` waves
+# however full the last one is: 1.01 waves costs the same as 2.00. The useful
+# number is therefore not "how many blocks fit" but "how many ladders end on a
+# wave boundary", which is what this returns, below and above the current size.
+#
+function _wave_advice(p::SBMGPUPlan)
+    cap = _resident_capacity(p)
+    per_wave = cap / p.nreplicas
+    k = max(1, ceil(Int, p.nblocks / cap))
+    below = fld(k * cap, p.nreplicas)
+    above = fld((k + 1) * cap, p.nreplicas)
+    return (below=below, above=above, per_wave=per_wave)
+end
+
+function Base.show(io::IO, ::MIME"text/plain", p::SBMGPUPlan)
+    cap = _resident_capacity(p)
+    waves = p.nblocks / cap
+    nwaves = ceil(Int, waves)
+    tail = waves - (nwaves - 1)
+    print(io, chomp("""
+    GPU plan: $(p.nladders) ladders x $(p.nreplicas) replicas = $(p.nblocks) blocks of $(p.nthreads) threads
+        device: $(p.device), $(p.nsm) SMs, $(_mib(p.free_bytes)) free of $(_mib(p.total_bytes))
+        shared memory: $(p.shmem) B per block, so $(p.blocks_per_sm) blocks fit per SM
+        resident capacity: $cap blocks, so this runs in $nwaves wave$(nwaves == 1 ? "" : "s"), the last $(@sprintf("%.0f%%", 100tail)) full
+        batches: $(p.nbatches) of up to $(p.ladders_per_batch) ladder$(p.ladders_per_batch == 1 ? "" : "s"), $(_mib(p.batch_bytes)) on the device
+    """))
+    println(io)
+    # A wave is paid for whether or not it is full, so a campaign is the wrong
+    # size when its last wave is mostly empty -- which is how 50 ladders came
+    # out 15% faster per replica-sweep than 40 on a 4060 Ti.
+    if tail < 0.8
+        a = _wave_advice(p)
+        @warn chomp("""
+        The last of this campaign's $nwaves wave$(nwaves == 1 ? "" : "s") is only $(@sprintf("%.0f%%", 100tail)) full, and a
+        wave costs the same whether it is full or not: $(a.below) ladders would run in the
+        same wall time as these $(p.nladders), and $(a.above) in one more wave. This device holds
+        $(@sprintf("%.1f", a.per_wave)) ladders of $(p.nreplicas) replicas per wave.
+        """)
+    end
+    return nothing
+end
+
+#
+# Internal. Built by the extension, which knows the device.
+#
+function _gpu_plan end
+
+#
+# Internal. The batched sampler itself. `simulate!(remds; gpu=true)` builds it,
+# runs it and writes back; there is no reason for a user to hold one.
+#
+function sbm_gpu_batch(args...; kargs...)
+    _gpu_require()
+    throw(ArgumentError("sbm_gpu_batch: no method for these arguments."))
+end
+
+#
+# Internal. Recomputes, exactly and in Float64, the virtual Cβ positions, the
+# burial coordinates and the total energy of every replica of a GPU batch from
+# its current coordinates, and stores them back in the batch's working
+# precision. `simulate!` calls it before every exchange attempt, which is what
+# bounds the single-precision error of the Monte-Carlo inner loop: the running
+# quantities are never carried for more than `nexchange` sweeps.
+#
+function resync! end
+
+"""
+    simulate!(remds::AbstractVector{<:SBMReplicaExchange}; gpu=false, kargs...)
+
+Runs a whole campaign: several replica-exchange simulations of one
+[`StructureBasedModel`](@ref), typically one ladder per cosolvent condition.
+Returns a vector of vectors of [`SBMTrajectory`](@ref), one inner vector per
+ladder, in the order of `remds`.
+
+Every keyword argument of the single-ladder [`simulate!`](@ref) is accepted and
+applies to all of them.
+
+## `gpu=true`
+
+With `gpu=true` the whole campaign runs on one CUDA device in a single kernel:
+every replica of every ladder is one thread block, and all of them advance
+their own Markov chain at once. This needs CUDA.jl to be loaded.
+
+*The vector is the unit of work on purpose.* One ladder of 24 replicas of a
+69-bead model leaves a modern GPU about 98% idle, so `gpu=true` on a single
+`SBMReplicaExchange` is not offered: there is nothing to gain. What makes the
+device worth using is having many conditions to run at once, which is exactly
+the shape of a cosolvent campaign.
+
+The size of the batch is not something to get right by hand. It is chosen from
+the device: the ladders are split into as few batches as fit in device memory,
+and each batch is run in turn. With `verbose=true` (the default when `gpu=true`)
+the plan is printed before the run -- blocks, resident capacity of the device,
+memory -- and a campaign too small to fill the device says so, with the number
+of ladders that would fill it. Growing the campaign to that size is nearly free:
+in our tests 40 ladders of 24 replicas ran at 8.53 µs per replica-sweep and 50
+ladders at 7.28 µs, 15% *better* for 25% more work, because the smaller one was
+not saturating the device.
+
+Two further keyword arguments are accepted with `gpu=true`:
+
+- `precision`: the type of the Monte-Carlo inner loop (default: `Float32`).
+  `Float32` is the reason to use a GPU at all: consumer cards run double
+  precision at 1/64 of the single-precision rate. Accuracy is not left to
+  chance -- the running energy and the burial coordinates are recomputed
+  exactly, in `Float64`, before every exchange attempt.
+- `resync_every`: exchange intervals between those exact recomputations
+  (default: 1, i.e. every exchange).
+
+On return the final state of every replica is written back into the
+`SBMSimulation` objects of `remds`, so a checkpoint and every analysis function
+work unchanged on a run that was produced on the GPU.
+
+## Example
+
+```julia
+using MolSimToolkit, CUDA
+
+atoms = read_pdb("native.pdb", "protein")
+model = StructureBasedModel(atoms)
+x = [SVector{3,Float64}(position(at)) for at in atoms if PDBTools.name(at) == "CA"]
+ladder = range(120, 150; length=24)
+
+remds = [
+    SBMReplicaExchange(model, x, ladder; cosolvent=SBMCosolvent("urea"; concentration=c))
+    for c in 0.0:0.5:8.0
+]
+
+trajectories = simulate!(remds; gpu=true, nsweeps=10^6, nequil=10^5, nsample=200)
+```
+
+"""
+function simulate!(
+    remds::AbstractVector{<:SBMReplicaExchange};
+    gpu::Bool=false,
+    verbose::Bool=gpu,
+    precision::Type=Float32,
+    threads_per_block::Integer=32,
+    resync_every::Integer=1,
+    memory_fraction::Real=0.5,
+    kargs...
+)
+    isempty(remds) && throw(ArgumentError("Got an empty vector of replica-exchange objects."))
+    if !gpu
+        return [simulate!(remd; kargs...) for remd in remds]
+    end
+    _gpu_require()
+    plan = _gpu_plan(remds; precision, threads_per_block, memory_fraction)
+    verbose && show(stdout, MIME"text/plain"(), plan)
+    trajectories = Vector{Vector{SBMTrajectory}}(undef, length(remds))
+    for first_ladder in 1:plan.ladders_per_batch:length(remds)
+        last_ladder = min(first_ladder + plan.ladders_per_batch - 1, length(remds))
+        group = @view remds[first_ladder:last_ladder]
+        batch = sbm_gpu_batch(group; precision, threads_per_block)
+        trajectories[first_ladder:last_ladder] = simulate!(batch; resync_every, kargs...)
+    end
+    return trajectories
+end
 
 @testitem "SBM GPU entry points" begin
     using MolSimToolkit
+    using MolSimToolkit.StructureBasedModels: gpu_available, _gpu_require, sbm_gpu_batch
     # `gpu_available` must answer without CUDA, not throw
     @test gpu_available() isa Bool
     if !gpu_available()
-        # and the entry point must say what is missing rather than fail obscurely
+        # and a request for the GPU must say what is missing rather than fail
+        # obscurely, telling "CUDA.jl not loaded" from "no functional device"
+        @test_throws ArgumentError _gpu_require()
+        msg = try
+            _gpu_require()
+        catch e
+            sprint(showerror, e)
+        end
+        @test occursin("CUDA.jl is not loaded", msg) || occursin("returned false", msg)
         @test_throws ArgumentError sbm_gpu_batch(nothing)
-        @test_throws ArgumentError sbm_gpu_batch([1, 2, 3]; precision=Float32)
     end
+    # the vector form must reject an empty campaign whatever the device
+    @test_throws ArgumentError simulate!(MolSimToolkit.SBMReplicaExchange[]; gpu=false)
 end

@@ -71,9 +71,11 @@ structure-based models is faster than building cell lists; set a finite `cutoff`
 ## Example
 
 ```julia-repl
-julia> top = StructureBasedModel("native.pdb");
+julia> atoms = read_pdb("native.pdb", "protein");
 
-julia> x, _ = read_gro("native.gro");
+julia> top = StructureBasedModel(atoms);
+
+julia> x = [SVector{3,Float64}(position(at)) for at in atoms if PDBTools.name(at) == "CA"];
 
 julia> energy_components(top, x)
 ```

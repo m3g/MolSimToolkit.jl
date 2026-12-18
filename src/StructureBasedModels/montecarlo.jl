@@ -61,9 +61,11 @@ configuration `x0` (a vector of 3D positions, in Å). Run it with
 ## Example
 
 ```julia-repl
-julia> top = StructureBasedModel("native.pdb");
+julia> atoms = read_pdb("native.pdb", "protein");
 
-julia> x, _ = read_gro("native.gro");
+julia> top = StructureBasedModel(atoms);
+
+julia> x = [SVector{3,Float64}(position(at)) for at in atoms if PDBTools.name(at) == "CA"];
 
 julia> sim = SBMSimulation(top, x; temperature=120.0)
 
@@ -551,6 +553,7 @@ function _adapt_moves!(sim::SBMSimulation, target::Real)
 end
 
 @testitem "SBM Monte Carlo" begin
+    using MolSimToolkit.StructureBasedModels: energy
     using MolSimToolkit
     using MolSimToolkit.StructureBasedModels: SBMIndex, total_energy, step!, sweep!,
         acceptance_ratio, boundary_energy, natoms, boltzmann_constant, temperature!

@@ -100,9 +100,12 @@ reproduced far better than that figure suggests, to about 2 % with no systematic
 bias, because the per-residue errors are largely uncorrelated and cancel in the
 sum; it is the total that enters a transfer free energy.
 
-They are the parameters of a deliberately approximate model: refit them with
-[`fit_accessibility`](@ref) for a different set of structures or a different
-coarse-graining.
+They are the parameters of a deliberately approximate model, fitted once
+against all-atom areas of folded and unfolded structures. The fitting code is
+not part of this package -- it is development code, published as supporting
+information of the work the parameters come from -- so refitting them for a
+different set of structures or a different coarse-graining means going back to
+that code; the constructor accepts any values in the meantime.
 
 """
 Base.@kwdef struct SBMAccessibilityParameters
@@ -282,7 +285,7 @@ the reference (unfolded) backbone and side-chain areas of each bead, taken from
 the residue types of the topology, and the parameters of the burial-to-area
 relation.
 
-Use [`accessible_areas`](@ref) to compute the areas of a configuration.
+Use `PDBTools.sasa_particles` to compute the areas of a configuration.
 
 """
 struct SBMAccessibility
@@ -371,38 +374,6 @@ end
 # the virtual Cβ sites, which are also returned (they are needed to update the
 # coordinates incrementally during a simulation).
 #
-#
-# Type-independent burial. It exists only for `fit_accessibility`, which scans
-# trial geometries before any residue type is attached to a bead. It is NOT a
-# second spelling of `burial!`: it gives every bead the same virtual-site
-# offset, direction and switching distance, so calling it where `burial!` was
-# meant silently evaluates a different model. Hence the name.
-#
-function _burial_typeless!(
-    nbb::Vector{Float64}, nsc::Vector{Float64}, cb::Vector{SVector{3,Float64}},
-    x::AbstractVector, params::SBMAccessibilityParameters,
-)
-    n = length(x)
-    mind = params.min_sequence_distance
-    mins = params.min_sequence_distance_sc
-    fill!(nbb, 0.0)
-    fill!(nsc, 0.0)
-    for i in 1:n
-        cb[i] = virtual_cb(x, i, params)
-    end
-    for i in 1:n
-        for j in i+mind:n
-            s = _switch(norm(x[i] - x[j]), params.r0_bb)
-            nbb[i] += s
-            nbb[j] += s
-        end
-        for j in 1:n
-            abs(i - j) < mins && continue
-            nsc[i] += _switch(norm(cb[i] - x[j]), params.r0_sc)
-        end
-    end
-    return nbb, nsc, cb
-end
 
 function burial!(
     nbb::Vector{Float64}, nsc::Vector{Float64}, cb::Vector{SVector{3,Float64}},
@@ -439,29 +410,13 @@ function burial!(
     return nbb, nsc, cb
 end
 
-"""
-    accessible_areas(acc::SBMAccessibility, x::AbstractVector)
-
-Estimates of the per-residue solvent accessible surface areas, in Å², of the
-configuration `x` of a structure-based model, returning `(bb, sc)`: the areas of
-the backbone and of the side chain of each residue.
-
-These are the areas that the Tanford transfer model needs, approximated from the
-burial of the Cα beads alone; see [`SBMAccessibilityParameters`](@ref).
-
-## Example
-
-```julia-repl
-julia> top = StructureBasedModel("native.pdb");
-
-julia> x, _ = read_gro("native.gro");
-
-julia> bb, sc = accessible_areas(SBMAccessibility(top), x);
-
-julia> sum(bb), sum(sc)
-```
-
-"""
+#
+# Internal. Per-residue backbone and side-chain areas in Å², as `(bb, sc)`.
+# This is the hot path: the burial coordinates and the areas are what the
+# cosolvent term of the energy is computed from, and it is called once per
+# accepted move. `PDBTools.sasa_particles` is the same thing for a user, with
+# the components named and the total included.
+#
 function accessible_areas(acc::SBMAccessibility, x::AbstractVector)
     n = length(acc)
     length(x) == n || throw(ArgumentError("Got $(length(x)) positions for $n beads"))
@@ -485,6 +440,65 @@ end
 function _sc_area(acc::SBMAccessibility, n::Real, i::Integer)
     acc.isgly[i] && return 0.0
     return acc.scref[i] * _accessibility(n, acc.Asc[i], acc.n0sc[i], acc.psc[i])
+end
+
+"""
+    PDBTools.sasa_particles(model::StructureBasedModel, x::AbstractVector; kargs...)
+    PDBTools.sasa_particles(acc::SBMAccessibility, x::AbstractVector)
+
+Solvent accessible surface areas, in Å², of the configuration `x` of a
+structure-based model, estimated from the burial of the Cα beads alone.
+
+Returns a `NamedTuple` of three per-residue vectors:
+
+- `backbone`: the area of the backbone of each residue;
+- `sidechain`: the area of its side chain (zero for glycine, which has none);
+- `total`: their sum.
+
+Sum any of them for the molecular value. The backbone/side-chain split is not
+cosmetic: it is the split the Tanford transfer model is parameterized on, and
+the two have different transfer free energies per unit area.
+
+This is a method of `PDBTools.sasa_particles`, the same function that computes
+areas from atomic coordinates, dispatched here on a coarse-grained model
+instead of on a set of atoms -- as `PDBTools` already does for `SIRAH`. The
+numbers are therefore comparable with an all-atom calculation of the same
+structure, which is how the coarse-grained parameters were fitted; they are
+*estimates* from a one-bead-per-residue model, not a rolling-probe result. See
+[`SBMAccessibilityParameters`](@ref) for what the approximation is.
+
+The `SBMAccessibility` form is the one to use in a loop: it takes the
+precomputed per-residue reference areas and burial parameters, while the
+`StructureBasedModel` form builds them on every call. Keyword arguments are
+passed to [`SBMAccessibility`](@ref).
+
+## Example
+
+```julia-repl
+julia> using MolSimToolkit, PDBTools
+
+julia> atoms = read_pdb("native.pdb", "protein");
+
+julia> model = StructureBasedModel(atoms);
+
+julia> x = [SVector{3,Float64}(position(at)) for at in atoms if PDBTools.name(at) == "CA"];
+
+julia> a = sasa_particles(model, x);
+
+julia> sum(a.total), sum(a.backbone), sum(a.sidechain)
+(5301.4, 2076.3, 3225.1)
+```
+
+"""
+function PDBTools.sasa_particles(acc::SBMAccessibility, x::AbstractVector)
+    bb, sc = accessible_areas(acc, x)
+    return (total=bb .+ sc, backbone=bb, sidechain=sc)
+end
+
+function PDBTools.sasa_particles(
+    model::StructureBasedModel, x::AbstractVector; kargs...
+)
+    return PDBTools.sasa_particles(SBMAccessibility(model; kargs...), x)
 end
 
 """
@@ -765,7 +779,7 @@ end
 
 Transfer free energy, in kcal/mol at 1 M cosolvent, of the configuration `x` of
 the structure-based model `top`, from the coarse-grained accessible areas of
-[`accessible_areas`](@ref) and the coefficients of the `PDBTools.Accessibility`
+`PDBTools.sasa_particles` and the coefficients of the `PDBTools.Accessibility`
 transfer model.
 
 Returns a `PDBTools.TransferFreeEnergy{PDBTools.Accessibility}` object, the same
@@ -811,6 +825,7 @@ function PDBTools.transfer_free_energy(
 end
 
 @testitem "SBM accessibility and cosolvent" begin
+    using MolSimToolkit.StructureBasedModels: energy
     using MolSimToolkit
     using MolSimToolkit.StructureBasedModels: SBMAccessibility, SBMAccessibilityParameters,
         accessible_areas, virtual_cb, _switch, total_energy, sweep!, natoms,
@@ -958,229 +973,4 @@ end
     @test_throws ArgumentError SBMCosolvent("not_a_cosolvent")
     @test_throws ArgumentError SBMCosolvent("urea"; concentration=-1.0)
     @test_throws ArgumentError accessible_areas(acc, x[1:end-1])
-end
-
-#
-# Fitting of the accessibility parameters against all-atom surface areas.
-#
-
-"""
-    all_atom_areas(atoms::AbstractVector{<:PDBTools.Atom})
-
-Per-residue backbone and side-chain solvent accessible surface areas, in Å², of
-an all-atom structure, computed with `PDBTools.sasa_particles` and the Creamer
-united-atom radii that the transfer model requires. Hydrogen atoms are ignored.
-
-Returns `(bb, sc, types)`: the two areas and the three-letter type of each
-residue. These are the reference values that [`accessible_areas`](@ref)
-approximates from the Cα beads alone, and that [`fit_accessibility`](@ref)
-fits against.
-
-"""
-function all_atom_areas(atoms::AbstractVector{<:PDBTools.Atom})
-    heavy = PDBTools.select(atoms, at -> PDBTools.element(at) != "H")
-    s = PDBTools.sasa_particles(PDBTools.CreamerUnitedAtomRadii, heavy)
-    bb = Float64[]
-    sc = Float64[]
-    types = String[]
-    for res in PDBTools.eachresidue(heavy)
-        r = PDBTools.resnum(res)
-        c = PDBTools.chain(res)
-        push!(bb, PDBTools.sasa(s, at -> PDBTools.isbackbone(at) && PDBTools.resnum(at) == r && PDBTools.chain(at) == c))
-        push!(sc, PDBTools.sasa(s, at -> PDBTools.issidechain(at) && PDBTools.resnum(at) == r && PDBTools.chain(at) == c))
-        push!(types, PDBTools.threeletter(PDBTools.resname(res)))
-    end
-    return bb, sc, types
-end
-
-# Least-squares fit of A*exp(-(n/n0)^p), by a grid search over the three parameters
-function _fit_exp(n::Vector{Float64}, area::Vector{Float64}, ref::Vector{Float64}, A_range, n0_range, p_range)
-    best = (Inf, 1.0, 10.0, 1.0)
-    for A in A_range, n0 in n0_range, p in p_range
-        s = 0.0
-        for i in eachindex(n)
-            s += (ref[i] * _accessibility(n[i], A, n0, p) - area[i])^2
-        end
-        s < best[1] && (best = (s, A, n0, p))
-    end
-    return best
-end
-
-"""
-    fit_accessibility(structures;
-        r0_bb=7.0, r0_sc=8.0, cb_offset=2.4, cb_bisector=1.0, cb_normal=-0.9,
-        min_sequence_distance=2,
-        A_range=0.60:0.01:1.10, n0_range=3.0:0.25:25.0, p_range=1.0:0.05:4.0,
-    )
-
-Fits the parameters of the coarse-grained accessibility model against the
-all-atom surface areas of a set of `structures` (a vector of vectors of
-`PDBTools.Atom`, each with exactly one Cα per residue).
-
-The amplitudes, half-burials and exponents of the backbone and side-chain
-accessibilities are fitted by a grid search that minimizes the squared
-deviation of the *areas*, in Å²; the geometric parameters (`r0_bb`, `r0_sc`,
-`cb_offset`, ...) are not fitted, and should be scanned by calling this function
-for each value.
-
-Returns `(params, report)`, with `params` an [`SBMAccessibilityParameters`](@ref)
-and `report` a named tuple holding the root-mean-square deviations and the
-correlation coefficients of the backbone and side-chain areas, and the number of
-residues used.
-
-## Example
-
-```julia-repl
-julia> using MolSimToolkit, PDBTools, LazyArtifacts
-
-julia> structures = [
-           read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein"),
-           read_pdb(PDBTools.test_file("1MJC_straight.pdb"), "protein"),
-       ];
-
-julia> params, report = fit_accessibility(structures);
-
-julia> report.rms_sc
-```
-
-!!! note
-    The default parameters of [`SBMAccessibilityParameters`](@ref) were obtained
-    with this function from six structures (the native and extended forms of
-    1MJC, the native form of 2RN2, 1UBQ, 1LBD and `structure.pdb` of the test
-    set), 711 residues in all. Fitting a model of this kind to a handful of
-    structures is a crude procedure: a set that covers the conformations of
-    interest, including partially folded ones, should give better parameters.
-
-"""
-function fit_accessibility(
-    structures;
-    r0_bb::Real=7.0,
-    r0_sc::Real=8.0,
-    cb_offset::Real=2.4,
-    cb_bisector::Real=1.0,
-    cb_normal::Real=-0.9,
-    min_sequence_distance::Integer=2,
-    A_range=0.60:0.01:1.10,
-    n0_range=3.0:0.25:25.0,
-    p_range=1.0:0.05:4.0,
-)
-    geometry = SBMAccessibilityParameters(;
-        r0_bb, r0_sc, cb_offset, cb_bisector, cb_normal, min_sequence_distance,
-    )
-    nbb_all = Float64[]
-    nsc_all = Float64[]
-    bb_all = Float64[]
-    sc_all = Float64[]
-    bbref_all = Float64[]
-    scref_all = Float64[]
-    isgly_all = Bool[]
-    for atoms in structures
-        cas = filter(at -> PDBTools.name(at) == "CA", atoms)
-        nres = length(PDBTools.eachresidue(atoms))
-        length(cas) == nres || throw(ArgumentError("""\n
-            A structure of the set has $(length(cas)) CA atoms for $nres residues:
-            every structure must have exactly one CA atom per residue.
-
-        """))
-        x = [SVector{3,Float64}(PDBTools.position(at)) for at in cas]
-        n = length(x)
-        nbb = zeros(n)
-        nsc = zeros(n)
-        cb = Vector{SVector{3,Float64}}(undef, n)
-        _burial_typeless!(nbb, nsc, cb, x, geometry)
-        bb, sc, types = all_atom_areas(atoms)
-        length(bb) == n || throw(ArgumentError("Inconsistent number of residues in a structure of the set."))
-        append!(nbb_all, nbb)
-        append!(nsc_all, nsc)
-        append!(bb_all, bb)
-        append!(sc_all, sc)
-        for t in types
-            haskey(PDBTools.f_acc, t) || throw(ArgumentError("No reference areas available for residue type $t."))
-            push!(bbref_all, PDBTools.f_acc[t]["bb"])
-            push!(scref_all, PDBTools.f_acc[t]["sc"])
-            push!(isgly_all, t == "GLY")
-        end
-    end
-    isempty(nbb_all) && throw(ArgumentError("No residues found in the given structures."))
-
-    fbb = _fit_exp(nbb_all, bb_all, bbref_all, A_range, n0_range, p_range)
-    nogly = findall(!, isgly_all)
-    fsc = _fit_exp(nsc_all[nogly], sc_all[nogly], scref_all[nogly], A_range, n0_range, p_range)
-
-    params = SBMAccessibilityParameters(;
-        r0_bb, r0_sc, cb_offset, cb_bisector, cb_normal, min_sequence_distance,
-        A_bb=fbb[2], n0_bb=fbb[3], p_bb=fbb[4],
-        A_sc=fsc[2], n0_sc=fsc[3], p_sc=fsc[4],
-        pertype=false,  # these are the fitted global values; using them is the point
-    )
-    # quality of the fit
-    pbb = [bbref_all[i] * _accessibility(nbb_all[i], fbb[2], fbb[3], fbb[4]) for i in eachindex(nbb_all)]
-    psc = [scref_all[i] * _accessibility(nsc_all[i], fsc[2], fsc[3], fsc[4]) for i in nogly]
-    report = (
-        nresidues=length(nbb_all),
-        nresidues_sc=length(nogly),
-        rms_bb=sqrt(fbb[1] / length(nbb_all)),
-        rms_sc=sqrt(fsc[1] / length(nogly)),
-        correlation_bb=_correlation(pbb, bb_all),
-        correlation_sc=_correlation(psc, sc_all[nogly]),
-    )
-    return params, report
-end
-
-function _correlation(a::AbstractVector, b::AbstractVector)
-    am = sum(a) / length(a)
-    bm = sum(b) / length(b)
-    sab = sum((a[i] - am) * (b[i] - bm) for i in eachindex(a))
-    saa = sum(x -> (x - am)^2, a)
-    sbb = sum(x -> (x - bm)^2, b)
-    (saa == 0 || sbb == 0) && return NaN
-    return sab / sqrt(saa * sbb)
-end
-
-@testitem "accessibility fit" begin
-    using MolSimToolkit
-    using MolSimToolkit.StructureBasedModels: fit_accessibility, all_atom_areas,
-        SBMAccessibilityParameters, SBMAccessibility, accessible_areas
-    using PDBTools
-    using LazyArtifacts
-    using StaticArrays: SVector
-
-    structures = [
-        read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein"),
-        read_pdb(PDBTools.test_file("1MJC_straight.pdb"), "protein"),
-    ]
-
-    # the all-atom areas are bounded by the reference areas of the model and are
-    # larger in the extended structure
-    bbn, scn, types = all_atom_areas(structures[1])
-    bbs, scs, _ = all_atom_areas(structures[2])
-    @test length(bbn) == length(eachresidue(structures[1]))
-    @test sum(bbs) > sum(bbn)
-    @test sum(scs) > sum(scn)
-    @test all(sc == 0 for (sc, t) in zip(scn, types) if t == "GLY")
-
-    # a coarse fit on a coarse grid must still produce a sensible model
-    params, report = fit_accessibility(
-        structures;
-        A_range=0.7:0.1:1.0, n0_range=5.0:2.5:15.0, p_range=2.0:0.5:3.0,
-    )
-    @test report.nresidues == 2 * length(bbn)
-    @test report.nresidues_sc < report.nresidues # the glycines are excluded
-    @test 0 < report.rms_bb < 30
-    @test 0 < report.rms_sc < 50
-    @test report.correlation_bb > 0.5
-    @test report.correlation_sc > 0.5
-    @test params.r0_bb == 7.0 # the geometry is not fitted
-    @test 0.5 <= params.A_bb <= 1.1
-    @test 0.5 <= params.A_sc <= 1.1
-
-    # the fitted parameters can be used
-    top = StructureBasedModel(structures[1])
-    x = [SVector{3,Float64}(position(at)) for at in structures[1] if name(at) == "CA"]
-    bb, sc = accessible_areas(SBMAccessibility(top; params), x)
-    @test all(>=(0), bb)
-    @test all(>=(0), sc)
-
-    # a structure without one CA per residue is rejected
-    @test_throws ArgumentError fit_accessibility([read_pdb(PDBTools.test_file("structure.pdb"))])
 end

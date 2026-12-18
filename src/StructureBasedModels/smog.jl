@@ -192,44 +192,6 @@ function _nrexcl(sections)
     return parse(Int, fields[2])
 end
 
-#
-# All pairs separated by up to `nrexcl` bonds, which GROMACS excludes implicitly
-# from the non-bonded interactions.
-#
-function _bonded_exclusions(bonds::AbstractVector{SBMBond}, n::Integer, nrexcl::Integer)
-    exclusions = Tuple{Int32,Int32}[]
-    nrexcl < 1 && return exclusions
-    neighbors = [Int32[] for _ in 1:n]
-    for b in bonds
-        push!(neighbors[b.i], b.j)
-        push!(neighbors[b.j], b.i)
-    end
-    # breadth-first search up to nrexcl bonds from each bead
-    reached = Int32[]
-    frontier = Int32[]
-    next = Int32[]
-    for i in 1:n
-        empty!(reached)
-        empty!(frontier)
-        push!(frontier, Int32(i))
-        push!(reached, Int32(i))
-        for _ in 1:nrexcl
-            empty!(next)
-            for a in frontier, b in neighbors[a]
-                if !(b in reached)
-                    push!(reached, b)
-                    push!(next, b)
-                end
-            end
-            isempty(next) && break
-            copy!(frontier, next)
-        end
-        for j in reached
-            j > i && push!(exclusions, (Int32(i), j))
-        end
-    end
-    return exclusions
-end
 
 """
     write_smog_topology(filename::AbstractString, top::StructureBasedModel)
@@ -344,9 +306,9 @@ end
 
 @testitem "SMOG topology round-trip" begin
     using MolSimToolkit
-    using MolSimToolkit.StructureBasedModels: SBMContact, read_smog_topology,
-        write_smog_topology, natoms, ncontacts, _contact_εσ, _contact_c10c12,
-        read_gro, write_gro
+    using MolSimToolkit.StructureBasedModels: SBMContact, natoms, ncontacts
+    using MolSimToolkit.StructureBasedModels.GromacsInterface: read_smog_topology,
+        write_smog_topology, read_gro, write_gro, _contact_εσ, _contact_c10c12
     using StaticArrays: SVector
 
     # the (c12,c10) <-> (ε,σ) conversion is an involution

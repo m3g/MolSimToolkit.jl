@@ -283,3 +283,94 @@ function _positions(b::SBMCUDABatch{T}) where {T}
     end
     return out
 end
+
+# ------------------------------------------------------------------ planning
+#
+# How many ladders fit in one batch, and how well the batch fills the device.
+# Called by `simulate!(remds; gpu=true)` before anything is allocated, so that a
+# campaign that cannot fit fails here, with numbers, rather than on a cryptic
+# out-of-memory inside a kernel launch.
+#
+# Device memory is almost never the binding constraint -- a 69-bead replica is
+# about 2.2 kB -- so the split is usually into one batch, and the part of the
+# report that matters is the occupancy. The split is implemented anyway: a
+# thousand-bead model with thousands of replicas does reach the limit, and
+# finding that out by crashing is worse than finding it out by being split.
+#
+function SBM._gpu_plan(
+    remds::AbstractVector{<:SBM.SBMReplicaExchange};
+    precision::Type{T}=Float32,
+    threads_per_block::Integer=32,
+    memory_fraction::Real=0.5,
+) where {T<:Union{Float32,Float64}}
+    0 < memory_fraction <= 1 ||
+        throw(ArgumentError("`memory_fraction` must be in (0, 1], got $memory_fraction."))
+    dev = CUDA.device()
+    top = remds[1].replicas[1].top
+    nb = SBM.natoms(top)
+    nrepl = length(remds[1].replicas)
+    nlad = length(remds)
+    s1 = remds[1].replicas[1]
+    maxm = max(Int(s1.max_crankshaft), cld(nb, 2))
+    nt = Int(threads_per_block)
+    shmem = max(shmem_bytes(T, nb, maxm, nt), sizeof(Float64) * (8 * nb + nt))
+
+    # Resident blocks per SM: whichever of shared memory, threads and the
+    # hardware block limit runs out first. This is the occupancy of *this*
+    # kernel, not the device's peak, which is the number that answers "would
+    # more work be free?".
+    nsm = CUDA.attribute(dev, CUDA.DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT)
+    shmem_sm = CUDA.attribute(dev, CUDA.DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_MULTIPROCESSOR)
+    threads_sm = CUDA.attribute(dev, CUDA.DEVICE_ATTRIBUTE_MAX_THREADS_PER_MULTIPROCESSOR)
+    blocks_sm = CUDA.DEVICE_ATTRIBUTE_MAX_BLOCKS_PER_MULTIPROCESSOR
+    hard_limit = try
+        CUDA.attribute(dev, blocks_sm)
+    catch
+        32  # every architecture since Kepler allows at least this many
+    end
+    blocks_per_sm = max(1, min(
+        shmem > 0 ? fld(shmem_sm, shmem) : hard_limit,
+        fld(threads_sm, nt),
+        hard_limit,
+    ))
+
+    # bytes on the device, per replica and per ladder (see the struct fields)
+    per_replica = sizeof(T) * (8 * nb + 3) + sizeof(Float64) * 2 +
+                  sizeof(UInt64) * 4 + sizeof(Int32) * 10
+    per_ladder = sizeof(T) * 2 * nb + sizeof(UInt64) * 4
+    # The topology arrays are shared by the whole batch and do not scale with
+    # the number of ladders. Estimated from the index rather than packed for
+    # real: this is a budget check, and packing it twice to get the figure
+    # exactly right would cost more than the figure is worth.
+    idx = SBM.SBMIndex(top)
+    nidx = sum(length, idx.bonds) + sum(length, idx.angles) +
+           sum(length, idx.dihedrals) + sum(length, idx.contacts) +
+           sum(length, idx.excluded)
+    nterms = length(top.bonds) + length(top.angles) +
+             length(top.dihedrals) + length(top.contacts)
+    fixed = sizeof(Int32) * (nidx + 8 * nb) +
+            (sizeof(T) + sizeof(Float64)) * 8 * nterms
+
+    free_bytes, total_bytes = CUDA.memory_info()
+    budget = floor(Int, memory_fraction * free_bytes) - fixed
+    bytes_per_ladder = nrepl * per_replica + per_ladder
+    fits = budget <= 0 ? 0 : fld(budget, bytes_per_ladder)
+    fits >= 1 || throw(ArgumentError("""\n
+        A single ladder of $nrepl replicas of this $nb-bead model needs
+        $(round(bytes_per_ladder / 1024; digits=1)) kiB on the device, plus
+        $(round(fixed / 1024; digits=1)) kiB for the topology, which does not fit the
+        budget of $(round(memory_fraction * free_bytes / 1024; digits=1)) kiB
+        (`memory_fraction` = $memory_fraction of $(round(free_bytes / 1024^2; digits=1)) MiB free).
+        Free device memory, raise `memory_fraction`, or use the CPU sampler.
+
+    """))
+    ladders_per_batch = min(Int(fits), nlad)
+    nbatches = cld(nlad, ladders_per_batch)
+    batch_bytes = fixed + ladders_per_batch * bytes_per_ladder
+
+    return SBM.SBMGPUPlan(
+        string(CUDA.name(dev)), Int(nsm), nlad, nrepl, nlad * nrepl, nt, shmem,
+        Int(blocks_per_sm), ladders_per_batch, nbatches,
+        batch_bytes, Int(free_bytes), Int(total_bytes),
+    )
+end
