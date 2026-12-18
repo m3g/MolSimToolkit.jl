@@ -233,6 +233,11 @@ function _write_checkpoint(io::IO, sim, sweep::Int64, parity::Int64)
     if sim isa SBMReplicaExchange
         _wr(io, sim.nattempts)
         _wr(io, sim.naccepted)
+        # which walker sits at each rung: a restart that did not carry this
+        # would renumber the walkers, and the paths across the restart would be
+        # the paths of different things before and after it. The history itself
+        # is not stored, being a diagnostic of one run rather than state.
+        _wr(io, sim.walker)
         _wr_rng(io, sim.rng)
     end
     for replica in replicas
@@ -333,6 +338,7 @@ function _read_checkpoint!(io::IO, sim, path::AbstractString)
     if sim isa SBMReplicaExchange
         _rd!(io, sim.nattempts)
         _rd!(io, sim.naccepted)
+        _rd!(io, sim.walker)
         _rd_rng!(io, sim.rng)
     end
     for replica in replicas

@@ -34,6 +34,7 @@ export forces, forces!
 export SBMSimulation, SBMTrajectory, simulate!, sweep!, acceptance_ratio
 export SBMDynamics, step!, kinetic_energy, instantaneous_temperature
 export SBMReplicaExchange, temperature_ladder, exchange_ratio
+export exchange_matrix, replica_path, occupancy_matrix
 export write_checkpoint, read_checkpoint!
 export sbm_gpu_batch, gpu_available, resync!
 export SBMAccessibility, SBMAccessibilityParameters, SBMCosolvent

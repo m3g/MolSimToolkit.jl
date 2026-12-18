@@ -802,7 +802,7 @@ end
 # then a block per accepted pair moves the state. Pairs of one parity are
 # disjoint, so the second kernel needs no coordination.
 #
-function _kernel_exchange_decide!(BETA, ETOT, RNG2, FLAG, XNATT, XNACC,
+function _kernel_exchange_decide!(BETA, ETOT, RNG2, FLAG, XNATT, XNACC, WALK,
                                  nrepl::Int32, parity::Int32)
     lad = blockIdx().x
     @inbounds begin
@@ -824,6 +824,10 @@ function _kernel_exchange_decide!(BETA, ETOT, RNG2, FLAG, XNATT, XNACC,
             if take
                 XNACC[a] += Int32(1)
                 FLAG[a] = Int32(1)
+                # the configurations swap, so the walkers at those rungs do too;
+                # one thread owns the ladder and the pairs of one parity are
+                # disjoint, so this needs no coordination
+                WALK[a], WALK[b] = WALK[b], WALK[a]
             end
             k += Int32(2)
         end

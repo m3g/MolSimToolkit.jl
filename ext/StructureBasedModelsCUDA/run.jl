@@ -124,7 +124,7 @@ function writeback!(b::SBMCUDABatch{T}) where {T}
     xs = _positions(b)
     acc = Array(b.NACC); att = Array(b.NATT)
     disp = Array(b.DISP); rot = Array(b.ROT)
-    xnatt = Array(b.XNATT); xnacc = Array(b.XNACC)
+    xnatt = Array(b.XNATT); xnacc = Array(b.XNACC); walk = Array(b.WALK)
     for (l, remd) in enumerate(b.remds)
         for (k, s) in enumerate(remd.replicas)
             r = (l - 1) * b.nrepl + k
@@ -142,6 +142,15 @@ function writeback!(b::SBMCUDABatch{T}) where {T}
             end
             s.energy = SBM.total_energy(s)
         end
+        # which walker sits at each rung, so that `replica_path` and
+        # `occupancy` work for a batched run too. The history gains one row per
+        # write-back, not one per exchange attempt as on the CPU: the walkers
+        # live on the device between write-backs, and copying them back at
+        # every attempt would cost a transfer per attempt.
+        for i in 1:b.nrepl
+            remd.walker[i] = Int(walk[(l-1)*b.nrepl+i])
+        end
+        push!(remd.exchange_history, copy(remd.walker))
         # exchange statistics are stored at the index of the lower replica of
         # each pair, which is how `SBMReplicaExchange` keeps them too
         for i in 1:(b.nrepl-1)
@@ -253,7 +262,7 @@ directly, independently of whether a simulation has converged.
 function exchange_decide!(b::SBMCUDABatch, parity::Integer)
     fill!(b.FLAG, Int32(0))
     CUDA.@cuda threads = 1 blocks = b.nlad _kernel_exchange_decide!(
-        b.BETA, b.ETOT, b.RNG2, b.FLAG, b.XNATT, b.XNACC,
+        b.BETA, b.ETOT, b.RNG2, b.FLAG, b.XNATT, b.XNACC, b.WALK,
         Int32(b.nrepl), Int32(parity % 2),
     )
     return Array(b.FLAG)

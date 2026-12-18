@@ -188,6 +188,9 @@ SBMReplicaExchange
 simulate!(::SBMReplicaExchange)
 temperature_ladder
 exchange_ratio
+exchange_matrix
+replica_path
+occupancy_matrix
 MolSimToolkit.StructureBasedModels.attempt_exchanges!
 ```
 

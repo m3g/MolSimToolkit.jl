@@ -48,6 +48,8 @@ mutable struct SBMCUDABatch{T,R}
     const FLAG::CUDA.CuVector{Int32}
     const XNATT::CUDA.CuVector{Int32}
     const XNACC::CUDA.CuVector{Int32}
+    # which walker sits at each rung, laid out ladder-major like the replicas
+    const WALK::CUDA.CuVector{Int32}
     parity::Int
 end
 
@@ -208,6 +210,8 @@ function SBM.sbm_gpu_batch(
         CUDA.zeros(Int32, 3 * nrep), CUDA.zeros(Int32, 3 * nrep),
         CUDA.CuArray(CONDh), CUDA.zeros(Int32, nrep),
         CUDA.zeros(Int32, nrep), CUDA.zeros(Int32, nrep),
+        # every ladder starts with walker k at rung k
+        CUDA.CuArray(repeat(Int32.(1:nrepl), nlad)),
         0,
     )
     SBM.resync!(batch)
@@ -234,7 +238,7 @@ end
 
 function _exchange!(b::SBMCUDABatch)
     CUDA.@cuda threads = 1 blocks = b.nlad _kernel_exchange_decide!(
-        b.BETA, b.ETOT, b.RNG2, b.FLAG, b.XNATT, b.XNACC,
+        b.BETA, b.ETOT, b.RNG2, b.FLAG, b.XNATT, b.XNACC, b.WALK,
         Int32(b.nrepl), Int32(b.parity % 2),
     )
     CUDA.@cuda threads = b.nthreads blocks = b.nrep _kernel_exchange_apply!(

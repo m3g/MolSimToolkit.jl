@@ -72,6 +72,14 @@ struct SBMReplicaExchange{S,R<:Random.AbstractRNG}
     # exchange statistics of each pair of neighboring replicas
     nattempts::Vector{Int}
     naccepted::Vector{Int}
+    # `walker[i]` is which walker currently sits at rung `i`. An exchange moves
+    # configurations between rungs, which keep their temperature, so without
+    # this the identity of a walker is lost at the first swap and the
+    # replica-continuous paths can never be recovered. `exchange_history` keeps
+    # a copy after every call to `attempt_exchanges!`; it is the exchange matrix
+    # of a Gromacs REMD log, one row per attempt.
+    walker::Vector{Int}
+    exchange_history::Vector{Vector{Int}}
 end
 
 function SBMReplicaExchange(
@@ -95,6 +103,7 @@ function SBMReplicaExchange(
     return SBMReplicaExchange(
         replicas, collect(Float64, temperatures), Int(nexchange), parallel,
         Random.Xoshiro(base), zeros(Int, nreplicas - 1), zeros(Int, nreplicas - 1),
+        collect(Int, 1:nreplicas), Vector{Vector{Int}}(),
     )
 end
 
@@ -169,9 +178,66 @@ function attempt_exchanges!(remd::SBMReplicaExchange, parity::Integer)
         if Δ >= 0 || rand(remd.rng) < exp(Δ)
             remd.naccepted[i] += 1
             _exchange!(a, b)
+            remd.walker[i], remd.walker[i+1] = remd.walker[i+1], remd.walker[i]
         end
     end
+    push!(remd.exchange_history, copy(remd.walker))
     return remd
+end
+
+"""
+    exchange_matrix(remd::SBMReplicaExchange)
+
+Which walker sat at each rung after every exchange attempt: one row per
+attempt, one column per rung, in the convention of the `exchange_matrix` of
+[`remd_data`](@ref MolSimToolkit.remd_data) for Gromacs.
+
+Returns an empty `0 x nreplicas` matrix before the first attempt.
+"""
+function exchange_matrix(remd::SBMReplicaExchange)
+    h = remd.exchange_history
+    m = Matrix{Int}(undef, length(h), nreplicas(remd))
+    for (i, row) in enumerate(h)
+        m[i, :] .= row
+    end
+    return m
+end
+
+"""
+    replica_path(remd::SBMReplicaExchange, walker::Integer; stride::Integer=1)
+
+The rung occupied by `walker` after each exchange attempt: its path up and down
+the temperature ladder. The counterpart of [`remd_replica_path`](@ref MolSimToolkit.remd_replica_path) for
+Gromacs, except that rungs are counted from 1.
+
+A walker that does not traverse the whole ladder is a ladder that is not
+mixing, whatever its acceptance ratios say.
+"""
+function replica_path(remd::SBMReplicaExchange, walker::Integer; stride::Integer=1)
+    1 <= walker <= nreplicas(remd) ||
+        throw(ArgumentError("walker $walker out of range 1:$(nreplicas(remd))"))
+    h = remd.exchange_history
+    return [findfirst(==(Int(walker)), h[i])::Int for i in 1:stride:length(h)]
+end
+
+"""
+    occupancy_matrix(remd::SBMReplicaExchange)
+
+The fraction of the exchange attempts that each walker spent at each rung:
+`occupancy_matrix(remd)[w, i]` for walker `w` at rung `i`. Rows and columns both sum
+to one. The counterpart of the `probability_matrix` of [`remd_data`](@ref MolSimToolkit.remd_data).
+
+A well mixed ladder tends to `1/nreplicas` everywhere; a walker trapped at one
+end shows up as a row concentrated on a few rungs.
+"""
+function occupancy_matrix(remd::SBMReplicaExchange)
+    n = nreplicas(remd); h = remd.exchange_history
+    p = zeros(Float64, n, n)
+    for row in h, (i, w) in enumerate(row)
+        p[w, i] += 1
+    end
+    isempty(h) || (p ./= length(h))
+    return p
 end
 
 # Run `nsweeps` sweeps of every replica, in parallel if requested
@@ -357,6 +423,7 @@ end
     xa, xb = copy(a.x), copy(b.x)
     ea, eb = a.energy, b.energy
     before = sum(remd.naccepted)
+    wbefore = copy(remd.walker)
     attempt_exchanges!(remd, 1)
     if sum(remd.naccepted) > before
         @test a.x == xb && b.x == xa
@@ -364,4 +431,43 @@ end
     else
         @test a.x == xa && b.x == xb
     end
+
+    # --- walkers and the paths they take
+    n = length(temperatures)
+    # a walker is at exactly one rung, and every rung has exactly one walker
+    @test sort(remd.walker) == 1:n
+    # the configurations and the walkers move together: a swap of rungs 1 and 2
+    # either moved both or neither
+    @test (remd.walker[1:2] == wbefore[1:2]) == (a.x == xa)
+
+    xm = exchange_matrix(remd)
+    @test size(xm) == (length(remd.exchange_history), n)
+    @test all(sort(xm[i, :]) == 1:n for i in axes(xm, 1))
+    @test xm[end, :] == remd.walker
+
+    # a path is one rung per attempt, and it moves by at most one rung at a
+    # time, since only neighbours exchange
+    for w in 1:n
+        p = replica_path(remd, w)
+        @test length(p) == size(xm, 1)
+        @test all(1 .<= p .<= n)
+        @test all(abs(p[i+1] - p[i]) <= 1 for i in 1:length(p)-1)
+    end
+    @test replica_path(remd, 1; stride=2) == replica_path(remd, 1)[1:2:end]
+    @test_throws ArgumentError replica_path(remd, 0)
+    @test_throws ArgumentError replica_path(remd, n + 1)
+
+    # the occupancy is a doubly stochastic matrix: each walker is somewhere at
+    # every attempt, and each rung holds someone
+    o = occupancy_matrix(remd)
+    @test size(o) == (n, n)
+    @test all(>=(0), o)
+    @test all(≈(1), sum(o; dims=1))
+    @test all(≈(1), sum(o; dims=2))
+
+    # a fresh ladder has walker k at rung k and no history
+    fresh = SBMReplicaExchange(top, x0, temperatures; parallel=false, seed=3)
+    @test fresh.walker == 1:length(temperatures)
+    @test isempty(fresh.exchange_history)
+    @test size(exchange_matrix(fresh)) == (0, length(temperatures))
 end
