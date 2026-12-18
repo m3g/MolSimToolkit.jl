@@ -295,19 +295,39 @@ contributions possible at this resolution:
 
 - The backbone is physically at the Cα bead, so ``n^{bb}`` is centered on the
   bead itself. The side chain is not, so ``n^{sc}`` is centered on a **virtual
-  Cβ** site reconstructed from the beads ``i-1``, ``i`` and ``i+1``
-  (a virtual Cβ). Centering the side-chain coordinate on the bead
-  instead degrades its correlation with the all-atom areas from −0.89 to −0.81.
+  Cβ** site reconstructed from the beads ``i-1``, ``i`` and ``i+1``. Centering
+  the side-chain coordinate on the bead instead degrades its correlation with
+  the all-atom areas from −0.89 to −0.81.
 - The reference areas are those of the transfer model itself: the backbone area
   of the central residue of a GXG tripeptide, and the side-chain area of an
-  isolated residue. The ``n \to 0`` limit is therefore exactly the unfolded
-  reference state of the model, and no separate parameterization of the
-  unfolded state is needed.
-- The two sums exclude different neighbours, because their references differ.
-  The GXG reference of the backbone already contains the flanking residues, so
-  the burial they cause must not be counted twice and ``|i-j| \geq 2`` is
-  correct. The reference of the side chain is an isolated residue, which has no
-  neighbours at all, so the ``i \pm 1`` beads do shield it and are counted.
+  isolated residue. They set the scale of each fraction, so no separate
+  parameterization of the unfolded state is needed.
+- **Both sums count every neighbour**, ``|i-j| \geq 1``. What these functions
+  estimate is the accessible area of a structure, and an all-atom area — which
+  is what they are fitted against — *is* occluded by the ``i \pm 1`` residues.
+  That is geometry, and it does not depend on which reference state the
+  transfer model normalises by; the reference is a scale, not a claim about
+  which neighbours exist.
+
+  The consequence is that the fraction is free to leave ``[0,1]``: the GXG
+  reference already carries the flanking backbones, so ``A_{bb}`` comes out
+  above 1 (1.17 ± 0.15) to recover that area at the burial a tripeptide
+  actually has, while the isolated-residue reference of the side chain gives
+  ``A_{sc} = 0.95 \pm 0.04``. The two are the same consistency check with
+  opposite signs.
+
+!!! note "Why the backbone switching distance is 4.5 Å and not 4.0 Å"
+    The ``i \pm 1`` contribution is nearly constant — 1.14 for an interior
+    residue against 0.56 at a chain terminus, because the Cα-Cα distance is
+    fixed by the peptide geometry — so counting it mostly shifts the
+    coordinate, and ``n_0^{bb}`` absorbs the shift. What it does change is how
+    much of the coordinate's range is pedestal, which is set by ``r_0^{bb}``.
+    Refitted over 2.5–6.0 Å on 1061 training domains, the held-out area error
+    is flat between 4.0 and 4.5 Å (2.9 % and 3.0 %) while the deviation of the
+    backbone m-value falls from 6.6 % to 0.3 %, so 4.5 Å is the shipped value.
+    Carrying over the 4.0 Å that suited the convention which excluded the
+    neighbours is what makes this change look like a regression: the geometry
+    has to be refitted with the rest.
 
 The parameters ``A``, ``n_0`` and ``p``, the Cβ offset and direction, and the
 side-chain switching distance ``r_0^{sc}`` are all specific to the residue type:

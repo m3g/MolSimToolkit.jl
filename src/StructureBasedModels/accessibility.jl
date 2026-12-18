@@ -59,7 +59,7 @@ Parameters of the coarse-grained accessibility model of [`SBMAccessibility`](@re
   (default: `true`). The generic values are the same model fitted with the type
   distinction dropped; they reproduce areas summed over a whole protein almost
   as well, because the per-type biases have opposite signs and cancel in the
-  sum, but they are worse residue by residue (mean error 7.7% against 3.1% for
+  sum, but they are worse residue by residue (mean error 7.2% against 2.9% for
   the backbone, 10.5% against 2.1% for the side chains).
 - `cb_offset`: distance of the virtual Cβ site from the Cα bead, in Å (default:
   `2.4`, near the mean distance of a side-chain centroid; the real Cβ is at
@@ -72,16 +72,23 @@ Parameters of the coarse-grained accessibility model of [`SBMAccessibility`](@re
   `cb_*` values and the single `r0_sc` above (default: `true`). The measured
   offsets run from 1.5 Å for alanine to 4.1 Å for arginine, so one value for
   all residues is a poor description of where a side chain sits.
-- `min_sequence_distance`: beads closer than this in sequence do not contribute
-  to the *backbone* burial coordinate (default: `2`). The reference area is the
-  central backbone of a GXG tripeptide, which already contains the flanking
-  residues, so counting them again would subtract their shielding twice.
-- `min_sequence_distance_sc`: the same, for the *side-chain* coordinate
-  (default: `1`, i.e. only the bead itself is excluded). Here the reference is
-  an isolated residue, which has no neighbours, so the `i ± 1` beads genuinely
-  do shield the side chain and must be counted. Counting them brings the fitted
-  `A_sc` from 0.90 to 0.96, towards the value of 1 that an isolated-residue
-  reference implies.
+- `min_sequence_distance`, `min_sequence_distance_sc`: beads closer than this
+  in sequence do not contribute to the backbone and side-chain burial
+  coordinates (default: `1` for both, i.e. only the bead itself is excluded).
+
+  Every neighbour is counted, for the backbone as for the side chain, because
+  what this model estimates is the accessible area of a structure, and an
+  all-atom area *is* occluded by the `i ± 1` residues. That is geometry; it does
+  not depend on which reference state the transfer model normalises by. The
+  reference area is then simply the scale of the fraction, and the fraction is
+  free to be below 1 in the reference state itself -- which is why `A_bb` comes
+  out above 1.
+
+  The `i ± 1` contribution is nearly constant, 1.14 for an interior residue
+  against 0.56 at a chain terminus, since the Cα-Cα distance is fixed by the
+  peptide geometry, so counting it mostly shifts the coordinate and `n0_bb`
+  absorbs the shift. The termini are where the two conventions genuinely
+  differ.
 
 The side-chain defaults were fitted to the all-atom per-residue areas of a set
 of folded and extended structures. The backbone defaults were refitted against
@@ -109,10 +116,10 @@ that code; the constructor accepts any values in the meantime.
 
 """
 Base.@kwdef struct SBMAccessibilityParameters
-    r0_bb::Float64 = 4.0
-    A_bb::Float64 = 0.905
-    n0_bb::Float64 = 0.600
-    p_bb::Float64 = 1.500
+    r0_bb::Float64 = 4.5
+    A_bb::Float64 = 1.171
+    n0_bb::Float64 = 2.350
+    p_bb::Float64 = 2.900
     r0_sc::Float64 = 7.2
     A_sc::Float64 = 0.959
     n0_sc::Float64 = 7.950
@@ -120,7 +127,7 @@ Base.@kwdef struct SBMAccessibilityParameters
     cb_offset::Float64 = 2.4
     cb_bisector::Float64 = 1.0
     cb_normal::Float64 = -0.9
-    min_sequence_distance::Int = 2
+    min_sequence_distance::Int = 1
     min_sequence_distance_sc::Int = 1
     pertype::Bool = true
     geometry::Bool = true
@@ -129,22 +136,31 @@ end
 #
 # Residue-type-resolved parameters of the accessibility model, as
 # (A_bb, n0_bb, p_bb, A_sc, n0_sc, p_sc). They belong with the switching
-# distances r0_bb = 4.0 Å and r0_sc = 7.2 Å of the default parameters and are
+# distances r0_bb = 4.5 Å and r0_sc = 7.2 Å of the default parameters and are
 # meaningless with any other pair, since the burial coordinate they respond to
 # is defined by them.
 #
-# For the backbone, A is not fitted: its burial coordinate excludes the
-# sequence neighbours, because the reference area is that of the central
-# backbone of a tripeptide and already contains them, so the central residue of
-# a tripeptide has n = 0 identically and its observed area divided by the
-# reference area *is* A.
+# Both coordinates count every sequence neighbour. An all-atom accessible area
+# -- which is what these are fitted against -- is occluded by the i+-1
+# residues, and no choice of reference state in the transfer model changes that
+# geometry. Nothing in the data therefore has zero burial, and A is fitted for
+# both channels, as it has to be.
 #
-# For the side chain there is no such state: the reference area is that of an
-# ISOLATED residue, which contains no neighbour shielding at all, so the
-# coordinate counts the i+-1 neighbours too and nothing in the data has zero
-# burial. A is therefore fitted. That it comes out at 0.95 +- 0.04 is the check
-# that the reference state and the coordinate agree. The one residue it does
-# not hold for is proline, at 0.80, whose ring is fused to its own backbone.
+# A_sc comes out at 0.95 +- 0.04, which is the check that the side-chain
+# reference state (an isolated residue, with no neighbour shielding at all) and
+# its coordinate agree; the one residue it does not hold for is proline, at
+# 0.80, whose ring is fused to its own backbone. A_bb comes out at 1.17 +- 0.15,
+# above 1, which is the same check for the backbone with the opposite sign: its
+# reference area is the central backbone of a GXG tripeptide, which already
+# carries the flanking backbones, so the fraction must exceed 1 to recover that
+# area at the burial a tripeptide actually has.
+#
+# r0_bb was refitted with the rest rather than carried over: with the
+# neighbours counted it sets how large a constant pedestal they add, and the
+# value that suited the convention that excluded them does not suit this one.
+# Scanned over 2.5-6.0 Å on 1061 training domains, the held-out area error is
+# flat between 4.0 and 4.5 Å (2.9 % and 3.0 %) and the deviation of the
+# backbone m-value is 6.6 % at 4.0 Å against 0.3 % at 4.5 Å.
 #
 # n0 and p are fitted on the native, 17-mer and tripeptide ensembles weighted
 # equally. Glycine carries no side-chain entry (placeholders, never evaluated).
@@ -189,26 +205,26 @@ const SBM_SIDECHAIN_GEOMETRY = Dict{String,NTuple{4,Float64}}(
 )
 
 const SBM_ACCESSIBILITY_PERTYPE = Dict{String,NTuple{6,Float64}}(
-    "ALA" => (0.8950, 0.6500, 1.4000, 0.9390, 5.6750, 2.8500),
-    "ARG" => (0.8990, 0.6000, 1.5000, 0.9930, 10.1500, 1.3000),
-    "ASN" => (0.9110, 0.5750, 1.6000, 0.9440, 7.8500, 1.8000),
-    "ASP" => (0.9080, 0.5500, 1.6500, 0.9610, 7.6000, 1.7500),
-    "CYS" => (0.8600, 0.6500, 1.5500, 0.9560, 7.0000, 2.1500),
-    "GLN" => (0.9170, 0.5750, 1.4500, 0.9620, 8.6000, 1.5500),
-    "GLU" => (0.9250, 0.5750, 1.5500, 0.9610, 8.5000, 1.6000),
-    "GLY" => (0.9370, 0.7500, 1.3500, 0.0, 1.0, 1.0),
-    "HIS" => (0.9030, 0.5250, 1.4500, 0.9670, 8.2250, 1.5000),
-    "ILE" => (0.8980, 0.5500, 1.7000, 0.9420, 7.8500, 1.9000),
-    "LEU" => (0.9090, 0.5750, 1.7000, 0.9540, 7.5500, 2.0500),
-    "LYS" => (0.9130, 0.6000, 1.3500, 0.9720, 10.2000, 1.4000),
-    "MET" => (0.9110, 0.6000, 1.6500, 0.9630, 8.1250, 1.7500),
-    "PHE" => (0.8750, 0.5500, 1.4500, 0.9510, 8.1250, 1.7000),
-    "PRO" => (0.8870, 0.5250, 1.2500, 0.8030, 7.9000, 2.3000),
-    "SER" => (0.8930, 0.6250, 1.5000, 0.9420, 7.0250, 2.1500),
-    "THR" => (0.8930, 0.6000, 1.5000, 0.9310, 7.8750, 1.9500),
-    "TRP" => (0.8650, 0.5750, 1.4500, 0.9770, 8.8000, 1.5500),
-    "TYR" => (0.8830, 0.5750, 1.5500, 0.9640, 8.8250, 1.4000),
-    "VAL" => (0.8930, 0.5500, 1.5000, 0.9200, 7.5000, 2.0500),
+    "ALA" => (1.1687, 2.4000, 2.6500, 0.9388, 5.6750, 2.8500),
+    "ARG" => (1.1859, 2.3250, 2.8000, 0.9934, 10.1500, 1.3000),
+    "ASN" => (1.1654, 2.3250, 3.1000, 0.9437, 7.8500, 1.8000),
+    "ASP" => (1.1560, 2.3000, 3.3000, 0.9612, 7.6000, 1.7500),
+    "CYS" => (1.0065, 2.5500, 3.3000, 0.9562, 7.0000, 2.1500),
+    "GLN" => (1.2399, 2.2750, 2.7500, 0.9624, 8.6000, 1.5500),
+    "GLU" => (1.2151, 2.3000, 2.9500, 0.9613, 8.5000, 1.6000),
+    "GLY" => (1.2188, 2.5500, 2.4000, 0.0, 1.0, 1.0),
+    "HIS" => (1.2973, 2.1500, 2.6500, 0.9671, 8.2250, 1.5000),
+    "ILE" => (1.0781, 2.3500, 3.6500, 0.9425, 7.8500, 1.9000),
+    "LEU" => (1.0710, 2.4000, 3.6500, 0.9536, 7.5500, 2.0500),
+    "LYS" => (1.2471, 2.2750, 2.6500, 0.9716, 10.2000, 1.4000),
+    "MET" => (1.1749, 2.3250, 3.1000, 0.9634, 8.1250, 1.7500),
+    "PHE" => (1.1236, 2.3250, 3.0500, 0.9512, 8.1250, 1.7000),
+    "PRO" => (1.7762, 1.8000, 1.8000, 0.8030, 7.9000, 2.3000),
+    "SER" => (1.2016, 2.3250, 2.7000, 0.9419, 7.0250, 2.1500),
+    "THR" => (1.1503, 2.3500, 2.9500, 0.9314, 7.8750, 1.9500),
+    "TRP" => (1.0951, 2.3500, 3.0500, 0.9772, 8.8000, 1.5500),
+    "TYR" => (1.0999, 2.3500, 3.2500, 0.9639, 8.8250, 1.4000),
+    "VAL" => (1.1703, 2.2750, 3.0000, 0.9198, 7.5000, 2.0500),
 )
 
 #
@@ -865,8 +881,14 @@ end
     bb, sc = accessible_areas(acc, x)
     @test all(>=(0), bb)
     @test all(>=(0), sc)
-    @test all(bb[i] <= acc.bbref[i] for i in eachindex(bb))
-    @test all(sc[i] <= acc.scref[i] for i in eachindex(sc))
+    # The area cannot exceed the n -> 0 limit of its own channel, A * ref. For
+    # the side chain A < 1, so the reference itself bounds it; for the backbone
+    # A > 1, because the GXG reference already carries the flanking backbones
+    # and the burial coordinate now counts them, so `bb` may exceed `bbref` --
+    # at a chain terminus it should.
+    @test all(bb[i] <= acc.Abb[i] * acc.bbref[i] + 1e-8 for i in eachindex(bb))
+    @test all(sc[i] <= acc.Asc[i] * acc.scref[i] + 1e-8 for i in eachindex(sc))
+    @test all(sc[i] <= acc.scref[i] for i in eachindex(sc))   # A_sc < 1 throughout
     # glycines have no side chain
     @test all(sc[i] == 0 for i in eachindex(sc) if acc.isgly[i])
     @test occursin("SBMAccessibility of $(natoms(top)) beads", repr(MIME"text/plain"(), acc))
