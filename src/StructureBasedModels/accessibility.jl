@@ -489,12 +489,31 @@ end
 
 """
     SBMCosolvent(cosolvent="urea"; concentration=1.0, params=SBMAccessibilityParameters())
+    SBMCosolvent("urea" => 4.0, "tmao" => 2.0; params=SBMAccessibilityParameters())
 
 Specification of the cosolvent contribution to the Hamiltonian of a
-structure-based model: the transfer free energy of the conformation to a
-`concentration` molar solution of `cosolvent`, estimated from the
-coarse-grained accessible areas of [`SBMAccessibility`](@ref) and the
-coefficients of the `PDBTools.Accessibility` transfer model.
+structure-based model: the transfer free energy of the conformation to the
+solution, estimated from the coarse-grained accessible areas of
+[`SBMAccessibility`](@ref) and the coefficients of the `PDBTools.Accessibility`
+transfer model.
+
+The second form gives a **mixture**: any number of `name => molarity` pairs,
+which is how counteracting or reinforcing cosolvents are simulated. The
+transfer model is linear in each concentration and additive across components,
+
+    ΔGtr = Σₖ cₖ Σᵢ [ c_bb(k) ASA_bb(i) + c_sc(k, typeᵢ) ASA_sc(i) ]
+
+so a mixture costs nothing at run time: the sum over components is folded into
+one effective coefficient per bead when the state is built.
+
+!!! note "What additivity does and does not buy"
+    Additivity is an assumption of the transfer model, not a result: these
+    simulations cannot test whether real cosolvents add, because they are built
+    to. What they *can* show is the consequence of additive energetics for the
+    ensemble, which is not itself additive. In particular a mixture whose net
+    m-value vanishes does not reproduce the cosolvent-free ensemble: the
+    backbone and the side-chain channels are tilted in opposite directions with
+    different per-residue weights, and only their sum cancels.
 
 Pass it to [`SBMSimulation`](@ref) or [`SBMReplicaExchange`](@ref) as the
 `cosolvent` keyword argument; each replica is given its own copy of the state.
@@ -507,20 +526,17 @@ Only the cosolvents of the `Accessibility` model are available.
 
 ```julia-repl
 julia> sim = SBMSimulation(top, x; temperature=170.0, cosolvent=SBMCosolvent("urea"; concentration=2.0))
+
+julia> counteracting = SBMCosolvent("urea" => 4.0, "tmao" => 2.0);
 ```
 
 """
 struct SBMCosolvent
-    cosolvent::String
-    concentration::Float64
+    components::Vector{Pair{String,Float64}}
     params::SBMAccessibilityParameters
 end
 
-function SBMCosolvent(
-    cosolvent::AbstractString="urea";
-    concentration::Real=1.0,
-    params::SBMAccessibilityParameters=SBMAccessibilityParameters(),
-)
+function _checked_component(cosolvent::AbstractString, concentration::Real)
     name = lowercase(cosolvent)
     haskey(PDBTools.cosolvent_column_Accessibility, name) || throw(ArgumentError("""\n
         Cosolvent "$cosolvent" is not available in the Accessibility transfer model.
@@ -528,7 +544,30 @@ function SBMCosolvent(
 
     """))
     concentration >= 0 || throw(ArgumentError("The concentration cannot be negative, got $concentration"))
-    return SBMCosolvent(name, Float64(concentration), params)
+    return name => Float64(concentration)
+end
+
+function SBMCosolvent(
+    cosolvent::AbstractString="urea";
+    concentration::Real=1.0,
+    params::SBMAccessibilityParameters=SBMAccessibilityParameters(),
+)
+    return SBMCosolvent([_checked_component(cosolvent, concentration)], params)
+end
+
+function SBMCosolvent(
+    components::Pair{<:AbstractString,<:Real}...;
+    params::SBMAccessibilityParameters=SBMAccessibilityParameters(),
+)
+    isempty(components) && throw(ArgumentError("At least one cosolvent is required."))
+    comps = [_checked_component(first(c), last(c)) for c in components]
+    names = first.(comps)
+    allunique(names) || throw(ArgumentError("""\n
+        Each cosolvent may appear only once, got: $(join(names, ", ")).
+        Give a single pair per cosolvent, adding the concentrations if needed.
+
+    """))
+    return SBMCosolvent(comps, params)
 end
 
 # kcal/mol -> kJ/mol
@@ -563,10 +602,17 @@ function _init_cosolvent(spec::SBMCosolvent, top::SBMTopology, x::AbstractVector
     csc = Vector{Float64}(undef, n)
     for i in 1:n
         rtype = PDBTools.threeletter(top.resnames[i])
-        bb, sc = PDBTools.tfe_asa(PDBTools.Accessibility, spec.cosolvent, rtype)
-        # kcal/mol/M/Å² -> kJ/mol/Å² at the simulated concentration
-        cbb[i] = bb * spec.concentration * _kcal_to_kJ
-        csc[i] = sc * spec.concentration * _kcal_to_kJ
+        # the components are additive, so the whole mixture collapses into one
+        # effective coefficient per bead: nothing downstream sees the mixture
+        b = 0.0; c = 0.0
+        for (name, molarity) in spec.components
+            bb, sc = PDBTools.tfe_asa(PDBTools.Accessibility, name, rtype)
+            b += bb * molarity
+            c += sc * molarity
+        end
+        # kcal/mol/M/Å² -> kJ/mol/Å² at the simulated concentrations
+        cbb[i] = b * _kcal_to_kJ
+        csc[i] = c * _kcal_to_kJ
     end
     state = SBMCosolventState(
         spec, acc, cbb, csc,
@@ -591,7 +637,8 @@ end
 cosolvent_energy(s::SBMCosolventState) = s.energy
 
 _cosolvent_label(s::SBMCosolventState) =
-    "$(s.spec.cosolvent) at $(s.spec.concentration) M ($(round(s.energy; digits=3)) kJ/mol)"
+    join(("$name at $molarity M" for (name, molarity) in s.spec.components), " + ") *
+    " ($(round(s.energy; digits=3)) kJ/mol)"
 
 #
 # Change of the cosolvent energy produced by the trial move whose moved beads
@@ -704,7 +751,7 @@ function _exchange_cosolvent_states!(sa::SBMCosolventState, sb::SBMCosolventStat
     end
     # the energies are not interchangeable: the coefficients scale with the
     # concentration of each replica, which may differ
-    if sa.spec.cosolvent == sb.spec.cosolvent && sa.spec.concentration == sb.spec.concentration
+    if sa.spec.components == sb.spec.components
         sa.energy, sb.energy = sb.energy, sa.energy
     else
         sa.energy = _cosolvent_energy(sa)
@@ -767,7 +814,7 @@ end
     using MolSimToolkit
     using MolSimToolkit.StructureBasedModels: SBMAccessibility, SBMAccessibilityParameters,
         accessible_areas, virtual_cb, _switch, total_energy, sweep!, natoms,
-        cosolvent_energy, _init_cosolvent
+        cosolvent_energy, _init_cosolvent, _cosolvent_energy, _cosolvent_label
     using PDBTools
     using LazyArtifacts
     using StaticArrays: SVector
@@ -830,6 +877,52 @@ end
     # urea favors the unfolded state, the osmolytes favor the folded one
     @test transfer_free_energy(top_straight, xs, "urea").tot < transfer_free_energy(top, x, "urea").tot
     @test transfer_free_energy(top_straight, xs, "tmao").tot > transfer_free_energy(top, x, "tmao").tot
+
+    # --- mixtures of cosolvents
+    ener(spec) = _init_cosolvent(spec, top, x, nothing).energy
+    # the components are additive, exactly: that is the whole implementation
+    u4 = ener(SBMCosolvent("urea"; concentration=4.0))
+    t2 = ener(SBMCosolvent("tmao"; concentration=2.0))
+    @test ener(SBMCosolvent("urea" => 4.0, "tmao" => 2.0)) ≈ u4 + t2
+    # order does not matter, and a single pair matches the keyword form
+    @test ener(SBMCosolvent("tmao" => 2.0, "urea" => 4.0)) ≈ u4 + t2
+    @test ener(SBMCosolvent("urea" => 4.0)) ≈ u4
+    @test ener(SBMCosolvent()) ≈ ener(SBMCosolvent("urea"; concentration=1.0))
+    # a zero concentration contributes nothing
+    @test ener(SBMCosolvent("urea" => 4.0, "tmao" => 0.0)) ≈ u4
+    # scaling the whole mixture scales the energy, since the model is linear
+    @test ener(SBMCosolvent("urea" => 2.0, "tmao" => 1.0)) ≈ (u4 + t2) / 2
+    # counteraction: a mixture exists whose m-value very nearly vanishes while
+    # neither component's does
+    m(spec) = sum(c * (transfer_free_energy(top_straight, xs, n).tot -
+                       transfer_free_energy(top, x, n).tot)
+                  for (n, c) in spec.components)
+    mu = m(SBMCosolvent("urea" => 1.0)); mt = m(SBMCosolvent("tmao" => 1.0))
+    @test mu < 0 && mt > 0
+    ratio = -mu / mt                       # [tmao]/[urea] that cancels the net m
+    @test abs(m(SBMCosolvent("urea" => 1.0, "tmao" => ratio))) < 1e-8
+    # but the cancellation is only in the sum: the two channels do not cancel,
+    # so the mixture is not the cosolvent-free Hamiltonian
+    @test ener(SBMCosolvent("urea" => 1.0, "tmao" => ratio)) != 0.0
+
+    # invalid mixtures are rejected
+    @test_throws ArgumentError SBMCosolvent("urea" => 1.0, "urea" => 2.0)
+    @test_throws ArgumentError SBMCosolvent("nosuchthing" => 1.0)
+    @test_throws ArgumentError SBMCosolvent("urea" => -1.0)
+
+    # a simulation accepts a mixture, and the incremental update of its energy
+    # keeps following a full recomputation, as it must for the single-cosolvent
+    # case: the mixture is invisible below the effective coefficients
+    let mix = SBMCosolvent("urea" => 4.0, "tmao" => 2.0),
+        sim = SBMSimulation(top, x; temperature=170.0, seed=7, cosolvent=mix)
+        @test sim.energy ≈ total_energy(sim) rtol = 1e-8
+        sweep!(sim, 20)
+        @test sim.energy ≈ total_energy(sim) rtol = 1e-6
+        fresh = _init_cosolvent(mix, top, sim.x, Inf)
+        @test cosolvent_energy(sim.cosolvent) ≈ cosolvent_energy(fresh) rtol = 1e-6
+        @test occursin("urea", _cosolvent_label(sim.cosolvent))
+        @test occursin("tmao", _cosolvent_label(sim.cosolvent))
+    end
 
     # The cosolvent term is consistent during a simulation: the incremental
     # update of the burial coordinates must follow a full recomputation

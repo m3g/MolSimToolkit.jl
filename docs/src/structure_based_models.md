@@ -34,11 +34,16 @@ from, and written to, SMOG/GROMACS files:
     so the reduced temperatures of the structure-based model literature are
     recovered with the Boltzmann constant in kJ/mol/K.
 
+```@docs
+MolSimToolkit.StructureBasedModels
+```
+
 ## Building a model
 
 ```@docs
 sbm_topology
 native_contacts
+contact_form
 SBMTopology
 SBMBond
 SBMAngle
@@ -183,6 +188,7 @@ SBMReplicaExchange
 simulate!(::SBMReplicaExchange)
 temperature_ladder
 exchange_ratio
+MolSimToolkit.StructureBasedModels.attempt_exchanges!
 ```
 
 ```@example sbm
@@ -414,6 +420,38 @@ to the Hamiltonian:
 ```@example sbm
 sim = SBMSimulation(top, x; temperature=170.0, cosolvent=SBMCosolvent("urea"; concentration=4.0), seed=1)
 ```
+
+### Mixtures: counteracting and reinforcing cosolvents
+
+Give `SBMCosolvent` any number of `name => molarity` pairs to simulate a
+mixture, which is how counteraction is studied:
+
+```@example sbm
+counteracting = SBMCosolvent("urea" => 4.0, "tmao" => 2.0)
+```
+
+The transfer model is linear in each concentration and additive over
+components,
+
+```math
+\Delta G_{tr} = \sum_k c_k \sum_i \left[ c_{bb}(k)\, ASA_{bb}(i) + c_{sc}(k, type_i)\, ASA_{sc}(i) \right]
+```
+
+so the sum over components is folded into a single effective coefficient per
+bead when the state is built. A mixture therefore costs nothing at run time,
+and works unchanged on the GPU and across checkpoints, which store the burial
+coordinates rather than the cosolvent identity.
+
+!!! warning "Additivity is an assumption, not a result"
+    These simulations cannot test whether real cosolvents add, because the
+    transfer model is additive by construction. What they *can* show is the
+    consequence of additive energetics for the conformational ensemble, which
+    is not itself additive. In particular, a mixture whose net ``m``-value
+    vanishes does **not** reproduce the cosolvent-free ensemble: urea and TMAO
+    tilt the backbone and the side-chain channels in opposite directions with
+    different per-residue weights, and only their sum cancels. The folding
+    temperature can return to its cosolvent-free value while the denatured
+    ensemble is reshaped.
 
 ### Accuracy of the approximation
 
