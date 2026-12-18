@@ -21,3 +21,5 @@ aligned_rmsd.dat
 aligned_rmsf.dat
 typos.toml
 test/Manifest.toml
+test/gpu/Manifest.toml
+test/gpu/results/

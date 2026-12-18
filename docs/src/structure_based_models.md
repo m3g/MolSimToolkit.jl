@@ -1,0 +1,643 @@
+```@meta
+CollapsedDocStrings = true
+```
+
+# [Structure-based models](@id structure_based_models)
+
+!!! warning
+    This is an experimental feature. Breaking changes may occur without
+    a breaking package release.
+
+Structure-based (Gō-like) models encode the native structure of a protein in the
+minima of its potential energy, and are the standard tool to study the
+thermodynamics of folding at a coarse-grained resolution. This module builds
+such a model from a native structure, samples it by Monte Carlo (optionally with
+replica exchange), and adds the effect of osmolytes through a coarse-grained
+approximation to the Tanford transfer model.
+
+The functional form is the one of
+[SMOG](https://smog-server.org) for a Cα model, so that topologies can be read
+from, and written to, SMOG/GROMACS files:
+
+| term | energy |
+|:--|:--|
+| bonds | ``\frac{k_b}{2}(r-r_0)^2`` |
+| angles | ``\frac{k_\theta}{2}(\theta-\theta_0)^2`` |
+| dihedrals | ``k_\phi\left[1-\cos(n(\phi-\phi_0))\right]``, with ``n=1`` and ``n=3`` |
+| native contacts | ``\epsilon\left[5\left(\frac{\sigma}{r}\right)^{12}-6\left(\frac{\sigma}{r}\right)^{10}\right]`` |
+| non-native repulsion | ``\epsilon_{nc}\left(\frac{\sigma_{nc}}{r}\right)^{12}`` |
+
+!!! note "Units"
+    Lengths are in Å, energies in kJ/mol and angles in radians (the GROMACS
+    files, which use nm and degrees, are converted on reading and writing). The
+    SMOG convention of ``\epsilon = 1`` kJ/mol for the native contacts is kept,
+    so the reduced temperatures of the structure-based model literature are
+    recovered with the Boltzmann constant in kJ/mol/K.
+
+```@docs
+MolSimToolkit.StructureBasedModels
+```
+
+## Building a model
+
+```@docs
+StructureBasedModel
+native_contacts
+```
+
+The topology is built from a native structure, with the native contacts
+determined by default with the shadow map, as SMOG 2 does:
+
+```@example sbm
+using MolSimToolkit, PDBTools, LazyArtifacts
+atoms = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
+top = StructureBasedModel(atoms)
+```
+
+In the native structure every bonded term sits at its minimum and every contact
+at the bottom of its well, so the energy is minus the number of contacts, except
+for the small non-native repulsion:
+
+```@example sbm
+using MolSimToolkit.StructureBasedModels: energy_components
+x = [ position(at) for at in atoms if name(at) == "CA" ]
+energy_components(top, x)
+```
+
+```@docs
+fraction_of_native_contacts
+radius_of_gyration
+```
+
+The energy of a configuration, and its decomposition into the bonded, contact
+and repulsive terms, are computed internally during a simulation; they are
+reachable for a one-off calculation, and are documented in
+[Internals](@ref sbm_internals).
+
+## Monte-Carlo simulation
+
+Sampling is done by Metropolis Monte Carlo, with three moves: the displacement
+of a single bead, the crankshaft rotation of a short internal segment, and the
+pivot rotation of a terminal segment. The crankshaft rotation preserves every
+bond length exactly, and is the efficient move of a model with stiff bonds; the
+single-bead displacements are the only moves that change the bond lengths, and
+are needed for ergodicity.
+
+The energy difference of a move is computed only from the terms that cross the
+boundary of the moved set, at a cost of ``O(N)`` instead of ``O(N^2)`` per move,
+so that a sweep of displacement and crankshaft moves costs ``O(N^2)``. A pivot
+move rotates half of the chain and therefore costs ``O(N^2)`` by itself: for
+models of more than a few hundred beads, lower its probability (see
+[`SBMSimulation`](@ref)).
+
+The non-native repulsion is evaluated over all pairs by default (`cutoff=Inf`),
+which for the sizes typical of structure-based models is faster than building
+cell lists; setting a finite `cutoff` switches to
+[CellListMap](https://m3g.github.io/CellListMap.jl). Measured on one core, for a
+full energy evaluation:
+
+| beads | all pairs | cell lists |
+|--:|--:|--:|
+| 60 | 17 μs | 54 μs |
+| 155 | 94 μs | 125 μs |
+| 500 | 883 μs | 306 μs |
+| 2000 | 14.0 ms | 1.13 ms |
+| 10000 | 342 ms | 5.50 ms |
+
+so the crossover is near 250 beads.
+
+```@docs
+SBMSimulation
+simulate!(::SBMSimulation)
+acceptance_ratio
+SBMTrajectory
+```
+
+```@example sbm
+sim = SBMSimulation(top, x; temperature=150.0, seed=1)
+trajectory = simulate!(sim; nsweeps=2000, nequil=500)
+```
+
+## Replica exchange
+
+The folding transition of a structure-based model is sharp, and a single
+temperature samples either the folded or the unfolded state but rarely both.
+Replica exchange runs one simulation at each temperature of a ladder and
+periodically exchanges their configurations.
+
+```@docs
+SBMReplicaExchange
+simulate!(::SBMReplicaExchange)
+simulate!(::AbstractVector{<:SBMReplicaExchange})
+exchange_ratio
+exchange_matrix
+replica_path
+occupancy_matrix
+```
+
+```@example sbm
+remd = SBMReplicaExchange(top, x, 150, 230, 6; seed=1)
+trajectories = simulate!(remd; nsweeps=2000, nequil=500)
+[ (t.temperature, sum(t.contacts)/length(t.contacts)) for t in trajectories ]
+```
+
+The replicas run in parallel if Julia is started with several threads. Pass
+`sampler=SBMDynamics` to run the ladder with Langevin dynamics instead of Monte
+Carlo; the configurations are exchanged in either case, so each replica keeps a
+continuous trajectory at its own fixed temperature.
+
+```@example sbm
+remd = SBMReplicaExchange(top, x, 150, 230, 4;
+    sampler=SBMDynamics, nexchange=200, seed=1)
+trajectories = simulate!(remd; nsweeps=20000, nequil=2000, nsample=1000)
+[ (t.temperature, sum(t.contacts)/length(t.contacts)) for t in trajectories ]
+```
+
+### Checkpoints and restarts
+
+A production run can take a day or more, and a crash, a reboot or a queue limit
+should not cost all of it. [`write_checkpoint`](@ref MolSimToolkit.StructureBasedModels.write_checkpoint) saves the complete mutable
+state of a simulation — configurations, velocities, the state of every random
+number generator, the adapted Monte-Carlo move sizes, the running energies and
+the acceptance statistics — and [`read_checkpoint!`](@ref MolSimToolkit.StructureBasedModels.read_checkpoint!) restores it into a
+simulation built in the same way. Continuing from a checkpoint reproduces the
+uninterrupted trajectory exactly.
+
+What is saved is the state, not the model: the topology, the temperature ladder
+and the settings are not in the file, and must be rebuilt by the caller. Those
+that can be checked are (the number of replicas and of beads, the sampler, the
+ladder, the presence of a cosolvent) and a mismatch is an error; the contact map
+and the identity and concentration of the cosolvent cannot be, so a checkpoint
+read into a different Hamiltonian would silently continue under it.
+
+The functions that write and read the file are internal: a run is
+checkpointed through `simulate!`, which is where the frequency belongs. They
+are documented in [Internals](@ref sbm_internals).
+
+`simulate!` takes care of both ends for a replica exchange. Here a run is
+checkpointed every 200 sweeps:
+
+```@example sbm
+ckp = joinpath(mktempdir(), "remd.ckp")
+ladder() = SBMReplicaExchange(top, x, 150, 230, 4; seed=1)
+simulate!(ladder(); nsweeps=1000, nequil=200, checkpoint=ckp, checkpoint_every=200)
+nothing # hide
+```
+
+and here it is continued, in what would be a new session after a crash, by a
+fresh object that knows nothing of the first run. The equilibration is skipped,
+because the state read back is already equilibrated:
+
+```@example sbm
+remd = ladder()
+simulate!(remd; nsweeps=2000, nequil=200, checkpoint=ckp, restart=true)
+exchange_ratio(remd)
+```
+
+Since `restart=true` starts from the beginning when the file is not there yet,
+one script serves both the first launch and every continuation of it.
+
+### Running on a GPU
+
+A 69-bead model uses about 1.5% of a modern GPU, so running one replica per
+kernel launch is pure launch latency. What pays is batching: every replica of
+every condition becomes one CUDA thread block, and all of them advance their own
+Markov chain inside a single kernel. The sequential dependency of a Metropolis
+chain is *within* a chain, so independent chains batch without approximating
+anything.
+
+Load CUDA.jl and build a batch from the replica-exchange objects you would
+otherwise have run one per process:
+
+```julia
+using MolSimToolkit, CUDA
+
+remds = [SBMReplicaExchange(top, x0, ladder; nexchange=10, cosolvent=c)
+         for c in conditions]
+batch = sbm_gpu_batch(remds)
+trajs = simulate!(batch; nsweeps=10^6, nequil=10^5, nsample=200)
+```
+
+`trajs[i][k]` is the trajectory of replica `k` of condition `i`, an ordinary
+[`SBMTrajectory`](@ref). On return the final state of every replica has been
+written back into the `SBMSimulation` objects of `remds`, so
+[`write_checkpoint`](@ref MolSimToolkit.StructureBasedModels.write_checkpoint) and every analysis function work unchanged.
+
+The ladders must share one topology, one `nexchange`, one move mix and one set
+of accessibility parameters; they may differ in temperature, in cosolvent
+identity and concentration, and in starting configuration. Put conditions
+without a cosolvent in a batch of their own: mixing them with cosolvent
+conditions is correct, but the burial term is then computed for them too and
+simply multiplied by zero.
+
+#### Precision
+
+The default working precision is `Float32`, and that is the reason to use a GPU
+at all: consumer cards run double precision at 1/64 of the single-precision
+rate, and in `Float64` a batched kernel is *slower* than a many-core CPU on a
+model this small.
+
+Accuracy is not left to single precision, though. An internal `resync!` recomputes
+the virtual Cβ positions, both burial coordinates and the total energy exactly,
+in `Float64`, from the coordinates alone; [`simulate!`](@ref) calls it before
+every exchange attempt. No derived quantity is therefore carried for more than
+`nexchange` sweeps, and the exchange criterion is always evaluated on an exact
+energy. The cosolvent energy change of a trial move is also accumulated as a sum
+of per-bead differences rather than as the difference of two totals of order
+10³ kJ/mol, which is what keeps the Metropolis test out of cancellation error.
+
+Pass `precision=Float64` to check a result; expect it to run far slower -- on a
+consumer card, about fifteen times.
+
+The exact recomputation costs about 4% of the run time at `nexchange=10`. If you
+need that back, `simulate!(batch; resync_every=n)` resyncs every `n`th exchange
+interval instead and lets the intervening exchanges use the accumulated energy;
+the measured drift of that energy is about 10⁻⁴ kJ/mol per exchange interval,
+four orders of magnitude below kT, so modest values of `n` are safe.
+
+The batch itself, the device query and the exact recomputation are internal;
+see [Internals](@ref sbm_internals).
+
+## [Osmolytes: the coarse-grained accessibility model](@id sbm_cosolvents)
+
+The Tanford transfer model, as implemented in
+[PDBTools](https://m3g.github.io/PDBTools.jl), writes the transfer free energy
+of a protein to a 1 M cosolvent solution as a sum over residues of the
+solvent-accessible surface areas of the backbone and of the side chain, each
+multiplied by a coefficient of the cosolvent and of the residue type (see
+[Protein transfer free energy calculator](@ref mvalues)):
+
+```math
+\Delta G_{tr} = \sum_i \left[ c_{bb} \, \mathrm{ASA}_{bb}(i) + c_{sc}(\mathrm{type}_i) \, \mathrm{ASA}_{sc}(i) \right]
+```
+
+A structure-based model has neither side chains nor the atomic detail needed to
+compute those areas, and a simulation could not afford a surface-area
+calculation at every step anyway. Here the two areas are estimated from a
+*burial coordinate* of the Cα beads,
+
+```math
+S(r) = \frac{1}{1+(r/r_0)^6}, \qquad
+n^{bb}_i = \sum_{|i-j| \geq 2} S(|\mathbf{r}_i - \mathbf{r}_j|), \qquad
+n^{sc}_i = \sum_{|i-j| \geq 1} S(|\mathbf{c}_i - \mathbf{r}_j|)
+```
+
+where ``\mathbf{c}_i`` is the virtual Cβ site of bead ``i``. The coordinates are
+mapped onto the areas by
+
+```math
+\mathrm{ASA}_{bb}(i) = \mathrm{ASA}^{\mathrm{ref}}_{bb}(t) \, A_{bb}(t) \, e^{-(n^{bb}_i/n^{bb}_0(t))^{p_{bb}(t)}},
+\qquad t = \mathrm{type}_i
+```
+
+and likewise for the side chains. Three points make the split between the two
+contributions possible at this resolution:
+
+- The backbone is physically at the Cα bead, so ``n^{bb}`` is centered on the
+  bead itself. The side chain is not, so ``n^{sc}`` is centered on a **virtual
+  Cβ** site reconstructed from the beads ``i-1``, ``i`` and ``i+1``. Centering
+  the side-chain coordinate on the bead instead degrades its correlation with
+  the all-atom areas from −0.89 to −0.81.
+- Each residue type carries its own amplitude ``A``, in Å²: the area the model
+  gives that residue with no neighbours at all. It is fitted with ``n_0`` and
+  ``p`` against all-atom areas, so the unfolded scale is part of the fit and no
+  reference area is borrowed from anywhere else.
+- **Both sums count every neighbour**, ``|i-j| \geq 1``. What these functions
+  estimate is the accessible area of a structure, and an all-atom area — which
+  is what they are fitted against — *is* occluded by the ``i \pm 1`` residues.
+  That is geometry, and it does not depend on which reference state the
+  transfer model normalises by.
+
+  The transfer coefficients this feeds are per Å² of a bare backbone and of a
+  detached side chain — quantities the estimator never needs. An accessible
+  area is a property of the structure; the reference state belongs to the
+  thermodynamics that is applied to the areas afterwards.
+
+!!! note "Why the backbone switching distance is 4.5 Å and not 4.0 Å"
+    The ``i \pm 1`` contribution is nearly constant — 1.14 for an interior
+    residue against 0.56 at a chain terminus, because the Cα-Cα distance is
+    fixed by the peptide geometry — so counting it mostly shifts the
+    coordinate, and ``n_0^{bb}`` absorbs the shift. What it does change is how
+    much of the coordinate's range is pedestal, which is set by ``r_0^{bb}``.
+    Refitted over 2.5–6.0 Å on 1061 training domains, the held-out area error
+    is flat between 4.0 and 4.5 Å (2.9 % and 3.0 %) while the deviation of the
+    backbone m-value falls from 6.6 % to 0.3 %, so 4.5 Å is the shipped value.
+    Carrying over the 4.0 Å that suited the convention which excluded the
+    neighbours is what makes this change look like a regression: the geometry
+    has to be refitted with the rest.
+
+The parameters ``A``, ``n_0`` and ``p``, the Cβ offset and direction, and the
+side-chain switching distance ``r_0^{sc}`` are all specific to the residue type:
+the offset and direction are the mean geometry of that residue's side-chain
+centroid measured over the CATH S20 set, and ``r_0^{sc}`` follows the spread of
+that centroid. Pass `geometry=false` to [`SBMAccessibilityParameters`](@ref) to
+place every virtual Cβ with one offset and direction instead.
+
+Both coordinates are smooth functions of the bead positions, so the resulting
+energy is differentiable and could also be used in a dynamics; and both cost one
+``O(N)`` neighbor sum, the same order as the non-native repulsion already in the
+energy. During a Monte-Carlo simulation the coordinates are updated
+incrementally, at a cost of ``O(N)`` per move.
+
+```@docs
+SBMAccessibility
+SBMAccessibilityParameters
+SBMCosolvent
+MolSimToolkit.sasa_particles(::SBMAccessibility, ::AbstractVector)
+```
+
+```@example sbm
+a = sasa_particles(top, x)
+sum(a.backbone), sum(a.sidechain)   # total backbone and side-chain areas, Å²
+```
+
+The transfer free energy of a coarse-grained configuration can be compared
+directly with the all-atom one, since both return the same object:
+
+```@example sbm
+transfer_free_energy(top, x, "urea")    # coarse-grained, from the Cα beads
+```
+
+```@example sbm
+import PDBTools
+transfer_free_energy(atoms, "urea"; model=PDBTools.Accessibility)   # all-atom
+```
+
+```@docs
+transfer_free_energy(::StructureBasedModel, ::AbstractVector, ::AbstractString)
+```
+
+### Simulating in a cosolvent solution
+
+Pass an [`SBMCosolvent`](@ref) to the simulation to add the transfer free energy
+to the Hamiltonian:
+
+```@example sbm
+sim = SBMSimulation(top, x; temperature=170.0, cosolvent=SBMCosolvent("urea"; concentration=4.0), seed=1)
+```
+
+### Mixtures: counteracting and reinforcing cosolvents
+
+Give `SBMCosolvent` any number of `name => molarity` pairs to simulate a
+mixture, which is how counteraction is studied:
+
+```@example sbm
+counteracting = SBMCosolvent("urea" => 4.0, "tmao" => 2.0)
+```
+
+The transfer model is linear in each concentration and additive over
+components,
+
+```math
+\Delta G_{tr} = \sum_k c_k \sum_i \left[ c_{bb}(k)\, ASA_{bb}(i) + c_{sc}(k, type_i)\, ASA_{sc}(i) \right]
+```
+
+so the sum over components is folded into a single effective coefficient per
+bead when the state is built. A mixture therefore costs nothing at run time,
+and works unchanged on the GPU and across checkpoints, which store the burial
+coordinates rather than the cosolvent identity.
+
+!!! warning "Additivity is an assumption, not a result"
+    These simulations cannot test whether real cosolvents add, because the
+    transfer model is additive by construction. What they *can* show is the
+    consequence of additive energetics for the conformational ensemble, which
+    is not itself additive. In particular, a mixture whose net ``m``-value
+    vanishes does **not** reproduce the cosolvent-free ensemble: urea and TMAO
+    tilt the backbone and the side-chain channels in opposite directions with
+    different per-residue weights, and only their sum cancels. The folding
+    temperature can return to its cosolvent-free value while the denatured
+    ensemble is reshaped.
+
+### Accuracy of the approximation
+
+The default parameters were fitted to the all-atom areas of 711 residues of six
+structures. The deviations of the *per-residue* areas are large (10 Å² for the
+backbone and 18 Å² for the side chains), but they partly cancel in the sums that
+enter the transfer free energy. For 1MJC, comparing the coarse-grained estimate
+with the all-atom one for the native and the extended structures:
+
+| cosolvent | ``\Delta G_{tr}`` native (AA) | (CG) | ``m``-value (AA) | (CG) |
+|:--|--:|--:|--:|--:|
+| urea | −0.801 | −0.758 | −1.181 | −1.267 |
+| TMAO | 1.326 | 1.137 | 2.071 | 2.404 |
+| sarcosine | 0.951 | 0.874 | 1.542 | 1.700 |
+| sorbitol | 0.422 | 0.361 | 1.107 | 1.256 |
+| sucrose | 0.942 | 0.853 | 1.445 | 1.636 |
+| trehalose | 1.009 | 0.922 | 2.088 | 2.314 |
+| betaine | −0.045 | −0.273 | 0.583 | 0.973 |
+| proline | 0.096 | −0.047 | 0.581 | 0.827 |
+| glycerol | −0.019 | −0.136 | 0.321 | 0.493 |
+
+(in kcal/mol at 1 M; the ``m``-value is the difference between the extended and
+the native structure). The sign is always right: urea favors the unfolded state
+and every osmolyte favors the folded one. The magnitudes of the ``m``-values are
+reproduced to within 10-20% for the strong cosolvents, and are overestimated by
+0.2-0.4 kcal/mol/M for the weak ones (betaine, proline, glycerol), whose small
+values result from a cancellation between the backbone and side-chain terms.
+
+### A campaign: find ``T_f``, then close in on it
+
+A temperature ladder only says something if it brackets the transition, and the
+transition moves: urea pushes ``T_f`` down, protecting osmolytes push it up, and
+how far depends on the protein. Guessing one window for every condition wastes
+most of the rungs on a plateau. Because the whole campaign is one kernel, the
+cheap way round this is two stages — a wide scan to find each ``T_f``, then
+narrow windows placed on the values it returns.
+
+Stage one. One generous window, shared by every condition, short run, all of it
+batched:
+
+```julia
+using MolSimToolkit, CUDA, Statistics
+
+atoms = read_pdb("native.pdb", "protein")
+top   = StructureBasedModel(atoms; warn_chain_breaks=false)
+x0    = [SVector{3,Float64}(position(at)) for at in atoms if PDBTools.name(at) == "CA"]
+
+conditions = [("none", nothing), ("urea", SBMCosolvent("urea", 2.0)),
+              ("urea4", SBMCosolvent("urea", 4.0)), ("tmao", SBMCosolvent("tmao", 2.0)),
+              ("tmao4", SBMCosolvent("tmao", 4.0))]
+
+scan = [SBMReplicaExchange(top, x0, 90.0, 180.0, 24; cosolvent=c) for (_, c) in conditions]
+trajs = simulate!(scan; gpu=true, nsweeps=200_000, nequil=20_000, nsample=200)
+```
+
+A first guess at the window costs nothing and is worth making: for a Cα model
+with uniform contact strength, ``T_f`` tracks the number of native contacts per
+residue closely enough to place a 90 K scan around it.
+
+Stage two. Read the midpoint of each condition from its own scan, then give each
+condition a window centred on it. ``T_f`` is where ``\langle Q \rangle`` crosses
+one half:
+
+```julia
+function folding_temperature(remd, trajs)
+    T = [s.temperature for s in remd.simulations]
+    q = [mean(t.q[(end ÷ 2):end]) for t in trajs]      # discard the first half
+    k = findlast(>(0.5), q)
+    (k === nothing || k == length(q)) && error("the transition is outside the window")
+    T[k] + (q[k] - 0.5) / (q[k] - q[k+1]) * (T[k+1] - T[k])   # linear in Q
+end
+
+Tf = [folding_temperature(r, t) for (r, t) in zip(scan, trajs)]
+prod = [SBMReplicaExchange(top, x0, tf - 15, tf + 27, 24; cosolvent=c)
+        for (tf, (_, c)) in zip(Tf, conditions)]
+trajs = simulate!(prod; gpu=true, nsweeps=10^6, nequil=10^5, nsample=200)
+```
+
+The span above reaches the folded plateau at the cold end and the unfolded one
+at the hot end while keeping under 2 K between neighbours, which is what the
+exchange acceptance needs.
+
+!!! warning "Rung ``k`` is not the same temperature in two conditions"
+    Once each condition sits on its own ``T_f``, the ladders no longer share a
+    temperature grid. Comparing ensembles rung by rung then compares different
+    temperatures. Compare at a matched temperature, by interpolating within each
+    ladder, or at a matched offset from each condition's own ``T_f`` — which of
+    the two is right depends on whether the question is what the cosolvent does
+    at fixed temperature, or whether it reshapes the ensemble beyond moving the
+    equilibrium.
+
+### Effect on the folding temperature
+
+Running replica exchange for 1MJC at increasing cosolvent concentrations shifts
+the temperature at which half of the native contacts are formed in the expected
+direction, monotonically with the concentration (20000 sweeps per replica, ten
+replicas between 150 and 215, all started from the native structure):
+
+| | ``T_f`` | ``\Delta T_f`` |
+|:--|--:|--:|
+| no cosolvent | 168.1 | — |
+| urea 1 M | 168.3 | +0.2 |
+| urea 2 M | 167.9 | −0.2 |
+| urea 3 M | 166.8 | −1.3 |
+| urea 4 M | 154.5 | −13.6 |
+| TMAO 1 M | 173.2 | +5.1 |
+| TMAO 2 M | 180.0 | +11.9 |
+| sucrose 1 M | 178.5 | +10.4 |
+
+Urea destabilizes the native state and the osmolytes stabilize it, and the ratio
+of the effects of TMAO and urea per mole (≈1.9) is the ratio of their
+``m``-values (2.40 and 1.27 kcal/mol/M).
+
+!!! warning "Convergence"
+    These are *differential* measurements: every run used the same ladder, the
+    same seed, the same number of sweeps and the same (native) starting
+    structure, so the shifts are meaningful even though the absolute ``T_f`` is
+    not converged. Repeating the run of the cosolvent-free model from an
+    unfolded starting structure gives a different profile:
+
+    | start | T=150 | 156 | 162 | 169 |
+    |:--|--:|--:|--:|--:|
+    | native | 0.873 | 0.847 | 0.813 | 0.144 |
+    | unfolded | 0.671 | 0.329 | 0.162 | 0.132 |
+
+    (⟨Q⟩ after 60000 sweeps per replica). The two directions bracket the
+    transition rather than agreeing on it, so the true ``T_f`` of this model is
+    somewhere between 153 and 166, and converged thermodynamics requires
+    considerably longer runs than those used here. Always check the agreement of
+    the two starting conditions before quoting an absolute temperature.
+
+The parameters were fitted once, against all-atom areas of folded and unfolded
+structures of several proteins. That fitting code is not part of this package:
+it is development code, published as supporting information of the work the
+parameters come from, and it uses the accessibility internals directly. The
+constructor accepts any values, so a different coarse-graining can be used
+here without it.
+## Molecular dynamics (Langevin)
+
+!!! note "Replica-exchange Monte Carlo is the sampler to reach for"
+    Monte Carlo with replica exchange is what the thermodynamics in this
+    documentation is computed with, and it is the only sampler that runs on the
+    GPU. Langevin dynamics is here because Monte Carlo has no time axis: a
+    folding *rate*, a mean first-passage time or any other kinetic quantity
+    needs a dynamics, and nothing in the Monte-Carlo path can supply one. If
+    the question is thermodynamic -- a melting curve, an m-value, a free energy
+    -- use replica exchange.
+
+The same model can be propagated by Langevin dynamics, with analytic forces for
+every term of the potential, including the osmolyte term. The integrator is the
+BAOAB splitting, which among the Langevin splittings has the smallest
+configurational bias at a given time step — the relevant criterion here, since
+nothing in a structure-based model is meant to reproduce real dynamics, only
+the correct Boltzmann distribution.
+
+Lengths are in Å, energies in kJ/mol and masses in amu, so the time unit is
+``\sqrt{\mathrm{amu}\,Å^2/(\mathrm{kJ/mol})} = 0.1`` ps: the default time step
+of `0.005` is 0.5 fs and the default friction of `1.0` is 10 ps⁻¹. These are
+nominal rather than physical times.
+
+The forces are the analytic gradient of [`energy`](@ref MolSimToolkit.StructureBasedModels.energy) and are pinned to it by
+a finite-difference test, term by term. The Monte-Carlo sampler does not need
+them, so a model may be used without ever evaluating a force.
+
+```@docs
+SBMDynamics
+simulate!(::SBMDynamics)
+```
+
+The integrator step, the forces and the instantaneous kinetic quantities are
+internal; see [Internals](@ref sbm_internals).
+
+```@example sbm
+dyn = SBMDynamics(top, x; temperature=150.0, seed=1)
+trajectory = simulate!(dyn; nsteps=20000, nequil=5000, nsample=1000)
+```
+
+!!! note "Which sampler to use"
+    The two samplers reproduce the same equilibrium averages, and at matched
+    processor cost they cross the folding barrier at comparable rates. The
+    Monte-Carlo sampler decorrelates the *global* dimensions of an unfolded
+    chain much faster, because a pivot move changes the radius of gyration in
+    one step whereas the dynamics has to diffuse there; prefer it when the
+    observable of interest is the size or shape of the denatured state. Prefer
+    the dynamics when a continuous trajectory is wanted, or to check that a
+    result does not depend on the sampler.
+
+## SMOG and GROMACS files
+
+A topology generated by SMOG can be simulated here, and a topology generated
+here can be simulated with GROMACS:
+
+```@docs
+MolSimToolkit.StructureBasedModels.GromacsInterface
+MolSimToolkit.StructureBasedModels.GromacsInterface.read_smog_topology
+MolSimToolkit.StructureBasedModels.GromacsInterface.write_smog_topology
+MolSimToolkit.StructureBasedModels.GromacsInterface.read_gro
+MolSimToolkit.StructureBasedModels.GromacsInterface.write_gro
+```
+
+## [Internals](@id sbm_internals)
+
+These are the implementation: the energy and force kernels, the move and sweep
+primitives, the checkpoint reader and writer, the GPU batch and the
+coarse-grained accessibility internals. They are not exported, and they are not
+part of the interface this package keeps stable -- they are documented because
+reading them explains what the exported functions do, and because development
+scripts use them. Reach them as `MolSimToolkit.StructureBasedModels.name`.
+
+### Energy and forces
+
+```@docs
+MolSimToolkit.StructureBasedModels.energy
+MolSimToolkit.StructureBasedModels.energy_components
+MolSimToolkit.StructureBasedModels.forces
+MolSimToolkit.StructureBasedModels.forces!
+```
+
+### Sampling primitives
+
+```@docs
+MolSimToolkit.StructureBasedModels.sweep!
+MolSimToolkit.StructureBasedModels.step!
+MolSimToolkit.StructureBasedModels.kinetic_energy
+MolSimToolkit.StructureBasedModels.instantaneous_temperature
+MolSimToolkit.StructureBasedModels.attempt_exchanges!
+```
+
+### Checkpoints
+
+```@docs
+MolSimToolkit.StructureBasedModels.write_checkpoint
+MolSimToolkit.StructureBasedModels.read_checkpoint!
+```

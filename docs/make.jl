@@ -52,6 +52,7 @@ makedocs(
             "Simulation Reweighting" => "Reweighting.md",
             "Cluster submission management" => "Coaraci.md",
             "Transfer free energies" => "mvalues.md",
+            "Structure-based models" => "structure_based_models.md",
         ],
     ],
 )
