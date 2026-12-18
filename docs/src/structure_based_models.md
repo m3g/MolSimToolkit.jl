@@ -298,23 +298,20 @@ contributions possible at this resolution:
   Cβ** site reconstructed from the beads ``i-1``, ``i`` and ``i+1``. Centering
   the side-chain coordinate on the bead instead degrades its correlation with
   the all-atom areas from −0.89 to −0.81.
-- The reference areas are those of the transfer model itself: the backbone area
-  of the central residue of a GXG tripeptide, and the side-chain area of an
-  isolated residue. They set the scale of each fraction, so no separate
-  parameterization of the unfolded state is needed.
+- Each residue type carries its own amplitude ``A``, in Å²: the area the model
+  gives that residue with no neighbours at all. It is fitted with ``n_0`` and
+  ``p`` against all-atom areas, so the unfolded scale is part of the fit and no
+  reference area is borrowed from anywhere else.
 - **Both sums count every neighbour**, ``|i-j| \geq 1``. What these functions
   estimate is the accessible area of a structure, and an all-atom area — which
   is what they are fitted against — *is* occluded by the ``i \pm 1`` residues.
   That is geometry, and it does not depend on which reference state the
-  transfer model normalises by; the reference is a scale, not a claim about
-  which neighbours exist.
+  transfer model normalises by.
 
-  The consequence is that the fraction is free to leave ``[0,1]``: the GXG
-  reference already carries the flanking backbones, so ``A_{bb}`` comes out
-  above 1 (1.17 ± 0.15) to recover that area at the burial a tripeptide
-  actually has, while the isolated-residue reference of the side chain gives
-  ``A_{sc} = 0.95 \pm 0.04``. The two are the same consistency check with
-  opposite signs.
+  The transfer coefficients this feeds are per Å² of a bare backbone and of a
+  detached side chain — quantities the estimator never needs. An accessible
+  area is a property of the structure; the reference state belongs to the
+  thermodynamics that is applied to the areas afterwards.
 
 !!! note "Why the backbone switching distance is 4.5 Å and not 4.0 Å"
     The ``i \pm 1`` contribution is nearly constant — 1.14 for an interior
@@ -333,9 +330,8 @@ The parameters ``A``, ``n_0`` and ``p``, the Cβ offset and direction, and the
 side-chain switching distance ``r_0^{sc}`` are all specific to the residue type:
 the offset and direction are the mean geometry of that residue's side-chain
 centroid measured over the CATH S20 set, and ``r_0^{sc}`` follows the spread of
-that centroid. Pass `pertype=false` or `geometry=false` to
-[`SBMAccessibilityParameters`](@ref) to fall back on one set of values for every
-residue.
+that centroid. Pass `geometry=false` to [`SBMAccessibilityParameters`](@ref) to
+place every virtual Cβ with one offset and direction instead.
 
 Both coordinates are smooth functions of the bead positions, so the resulting
 energy is differentiable and could also be used in a dynamics; and both cost one

@@ -265,10 +265,10 @@ function cosolvent_forces!(
     gbb = s.nbb_trial  # reuse scratch
     gsc = s.nsc_trial
     for i in 1:n
-        gbb[i] = s.cbb[i] * s.acc.bbref[i] *
+        gbb[i] = s.cbb[i] *
                  _accessibility_dn(s.nbb[i], s.acc.Abb[i], s.acc.n0bb[i], s.acc.pbb[i])
         gsc[i] = s.acc.isgly[i] ? 0.0 :
-                 s.csc[i] * s.acc.scref[i] *
+                 s.csc[i] *
                  _accessibility_dn(s.nsc[i], s.acc.Asc[i], s.acc.n0sc[i], s.acc.psc[i])
     end
     # backbone: symmetric pair term, both ends feel (gbb[i] + gbb[j])

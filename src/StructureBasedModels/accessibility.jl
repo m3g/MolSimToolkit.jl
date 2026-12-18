@@ -17,8 +17,13 @@
 #
 #   nᵢ = Σ_{|i-j| ≥ mindist} S(|rᵢ - rⱼ|),    S(r) = 1/(1+(r/r0)^6)
 #
-#   ASA_bb(i) = bb_ref(typeᵢ) * A_bb * exp(-(n_bb(i)/n0_bb)^p_bb)
-#   ASA_sc(i) = sc_ref(typeᵢ) * A_sc * exp(-(n_sc(i)/n0_sc)^p_sc)
+#   ASA_bb(i) = A_bb(typeᵢ) * exp(-(n_bb(i)/n0_bb)^p_bb)
+#   ASA_sc(i) = A_sc(typeᵢ) * exp(-(n_sc(i)/n0_sc)^p_sc)
+#
+# A_bb and A_sc are amplitudes in Å²: the area the model gives a residue of
+# that type with no neighbours at all. They are fitted, like n0 and p, so the
+# model is self-contained -- it borrows no reference area from the transfer
+# model, and nothing in it has to be refitted if those tabulations change.
 #
 # The backbone is physically at the Cα bead, so its burial coordinate is
 # centered on the bead itself. The side chain is not, so its burial coordinate
@@ -26,10 +31,12 @@
 # beads i-1, i and i+1; this is what makes the split between the two
 # contributions meaningful at this resolution.
 #
-# The reference areas bb_ref and sc_ref are those of the transfer model itself
-# (`PDBTools.f_acc`): the backbone area of the central residue of a GXG
-# tripeptide and the side-chain area of an isolated residue. The burial → 0
-# limit is therefore exactly the unfolded reference state of the model.
+# The areas it produces are consumed by the transfer model above, but nothing
+# of the transfer model enters here: those coefficients are per Å² of a bare
+# backbone and of a detached side chain (`bb_pure` and `sc_pure` of
+# `PDBTools.f_acc`), which are not quantities this model needs. An accessible
+# area is a geometric property of a structure, and this is a geometric
+# estimator of it; the thermodynamics is applied afterwards.
 #
 # All the parameters were fitted against all-atom surface areas computed with
 # `PDBTools.sasa_particles` (Creamer united-atom radii, as the transfer model
@@ -44,23 +51,12 @@ Parameters of the coarse-grained accessibility model of [`SBMAccessibility`](@re
 ## Keyword arguments
 
 - `r0_bb`, `r0_sc`: switching distances of the backbone and side-chain burial
-  coordinates, in Å (default: `4.0` and `7.2`). These are chosen so that the
+  coordinates, in Å (default: `4.5` and `7.2`). These are chosen so that the
   burial coordinate is transferable: residues sharing a value of it have the
   same accessible area whether they sit in a folded domain or in an isolated
   fragment. The switching function has no cutoff, so a longer `r0` lets a large
   structure accumulate a background of distant terms that occlude nothing, and
   at matched burial a fragment then appears 20% less accessible than it is.
-- `A_bb`, `n0_bb`, `p_bb`: parameters of the backbone accessibility
-  `A*exp(-(n/n0)^p)` (default: `0.905`, `0.600`, `1.500`).
-- `A_sc`, `n0_sc`, `p_sc`: the same, for the side chains (default: `0.959`,
-  `7.950`, `1.700`).
-- `pertype`: use the residue-type-resolved parameters of
-  `SBM_ACCESSIBILITY_PERTYPE` in place of the four `A`/`n0`/`p` values above
-  (default: `true`). The generic values are the same model fitted with the type
-  distinction dropped; they reproduce areas summed over a whole protein almost
-  as well, because the per-type biases have opposite signs and cancel in the
-  sum, but they are worse residue by residue (mean error 7.2% against 2.9% for
-  the backbone, 10.5% against 2.1% for the side chains).
 - `cb_offset`: distance of the virtual Cβ site from the Cα bead, in Å (default:
   `2.4`, near the mean distance of a side-chain centroid; the real Cβ is at
   1.5 Å).
@@ -78,11 +74,8 @@ Parameters of the coarse-grained accessibility model of [`SBMAccessibility`](@re
 
   Every neighbour is counted, for the backbone as for the side chain, because
   what this model estimates is the accessible area of a structure, and an
-  all-atom area *is* occluded by the `i ± 1` residues. That is geometry; it does
-  not depend on which reference state the transfer model normalises by. The
-  reference area is then simply the scale of the fraction, and the fraction is
-  free to be below 1 in the reference state itself -- which is why `A_bb` comes
-  out above 1.
+  all-atom area *is* occluded by the `i ± 1` residues. That is geometry, and it
+  does not depend on which reference state the transfer model normalises by.
 
   The `i ± 1` contribution is nearly constant, 1.14 for an interior residue
   against 0.56 at a chain terminus, since the Cα-Cα distance is fixed by the
@@ -117,70 +110,16 @@ that code; the constructor accepts any values in the meantime.
 """
 Base.@kwdef struct SBMAccessibilityParameters
     r0_bb::Float64 = 4.5
-    A_bb::Float64 = 1.171
-    n0_bb::Float64 = 2.350
-    p_bb::Float64 = 2.900
     r0_sc::Float64 = 7.2
-    A_sc::Float64 = 0.959
-    n0_sc::Float64 = 7.950
-    p_sc::Float64 = 1.700
     cb_offset::Float64 = 2.4
     cb_bisector::Float64 = 1.0
     cb_normal::Float64 = -0.9
     min_sequence_distance::Int = 1
     min_sequence_distance_sc::Int = 1
-    pertype::Bool = true
     geometry::Bool = true
 end
 
 #
-# Residue-type-resolved parameters of the accessibility model, as
-# (A_bb, n0_bb, p_bb, A_sc, n0_sc, p_sc). They belong with the switching
-# distances r0_bb = 4.5 Å and r0_sc = 7.2 Å of the default parameters and are
-# meaningless with any other pair, since the burial coordinate they respond to
-# is defined by them.
-#
-# Both coordinates count every sequence neighbour. An all-atom accessible area
-# -- which is what these are fitted against -- is occluded by the i+-1
-# residues, and no choice of reference state in the transfer model changes that
-# geometry. Nothing in the data therefore has zero burial, and A is fitted for
-# both channels, as it has to be.
-#
-# A_sc comes out at 0.95 +- 0.04, which is the check that the side-chain
-# reference state (an isolated residue, with no neighbour shielding at all) and
-# its coordinate agree; the one residue it does not hold for is proline, at
-# 0.80, whose ring is fused to its own backbone. A_bb comes out at 1.17 +- 0.15,
-# above 1, which is the same check for the backbone with the opposite sign: its
-# reference area is the central backbone of a GXG tripeptide, which already
-# carries the flanking backbones, so the fraction must exceed 1 to recover that
-# area at the burial a tripeptide actually has.
-#
-# r0_bb was refitted with the rest rather than carried over: with the
-# neighbours counted it sets how large a constant pedestal they add, and the
-# value that suited the convention that excluded them does not suit this one.
-# Scanned over 2.5-6.0 Å on 1061 training domains, the held-out area error is
-# flat between 4.0 and 4.5 Å (2.9 % and 3.0 %) and the deviation of the
-# backbone m-value is 6.6 % at 4.0 Å against 0.3 % at 4.5 Å.
-#
-# n0 and p are fitted on the native, 17-mer and tripeptide ensembles weighted
-# equally. Glycine carries no side-chain entry (placeholders, never evaluated).
-#
-#
-# Measured geometry of the side chain of each residue type, as
-# (L, w_d, w_a, r0_sc): the distance from the Ca bead to the centroid of the
-# side-chain heavy atoms, the direction of that centroid in the local frame of
-# the Ca trace, and the switching distance of its burial coordinate.
-#
-# L, w_d and w_a are measurements on 101,627 residues of the CATH S20 set, not
-# fitted quantities: they say where a side chain of that type actually sits.
-# They range from 1.52 A for alanine to 4.10 A for arginine, so one offset for
-# all twenty types misplaces the probe by more than 1.5 A at both ends.
-# Proline is the type the direction cannot represent: almost half of its
-# centroid direction lies out of the plane the construction spans, because its
-# ring is fused to its own backbone.
-#
-# r0_sc follows the spread of the side chain about its own centroid,
-# r0_sc(t) = 7.2 A - <spread> + spread(t), one global constant for all types.
 #
 const SBM_SIDECHAIN_GEOMETRY = Dict{String,NTuple{4,Float64}}(
     "ALA" => (1.5200, 0.7100, -0.6440, 5.9800),
@@ -204,27 +143,54 @@ const SBM_SIDECHAIN_GEOMETRY = Dict{String,NTuple{4,Float64}}(
     "VAL" => (1.9500, 0.8470, -0.4220, 7.0200),
 )
 
+# Residue-type-resolved parameters of the accessibility model, as
+# (A_bb, n0_bb, p_bb, A_sc, n0_sc, p_sc). A_bb and A_sc are amplitudes in Å²:
+# the area the model gives a residue of that type with no neighbours at all.
+# They belong with the switching distances r0_bb = 4.5 Å and r0_sc = 7.2 Å of
+# the default parameters and are meaningless with any other pair, since the
+# burial coordinate they respond to is defined by them.
+#
+# All six are fitted. Earlier versions wrote the amplitude as a dimensionless
+# factor times a reference area taken from the transfer model's tabulation
+# (`PDBTools.f_acc`). Only the product was ever identifiable, and that
+# reference was not the one the transfer coefficients are normalised by, so it
+# never cancelled against anything: it was a scale wearing the name of a
+# thermodynamic reference state. Folding it in leaves the model self-contained
+# and changes no prediction.
+#
+# Both coordinates count every sequence neighbour. An all-atom accessible area
+# -- which is what these are fitted against -- is occluded by the i+-1
+# residues, and no choice of reference state in the transfer model changes
+# that geometry.
+#
+# Glycine carries (0, 1, 1) in the side-chain slots: it has no side chain, and
+# the model returns zero for it before the parameters are read.
+#
+# r0_bb was refitted with the rest rather than carried over: with the
+# neighbours counted it sets how large a constant pedestal they add, and the
+# value that suited the convention that excluded them does not suit this one.
+#
 const SBM_ACCESSIBILITY_PERTYPE = Dict{String,NTuple{6,Float64}}(
-    "ALA" => (1.1687, 2.4000, 2.6500, 0.9388, 5.6750, 2.8500),
-    "ARG" => (1.1859, 2.3250, 2.8000, 0.9934, 10.1500, 1.3000),
-    "ASN" => (1.1654, 2.3250, 3.1000, 0.9437, 7.8500, 1.8000),
-    "ASP" => (1.1560, 2.3000, 3.3000, 0.9612, 7.6000, 1.7500),
-    "CYS" => (1.0065, 2.5500, 3.3000, 0.9562, 7.0000, 2.1500),
-    "GLN" => (1.2399, 2.2750, 2.7500, 0.9624, 8.6000, 1.5500),
-    "GLU" => (1.2151, 2.3000, 2.9500, 0.9613, 8.5000, 1.6000),
-    "GLY" => (1.2188, 2.5500, 2.4000, 0.0, 1.0, 1.0),
-    "HIS" => (1.2973, 2.1500, 2.6500, 0.9671, 8.2250, 1.5000),
-    "ILE" => (1.0781, 2.3500, 3.6500, 0.9425, 7.8500, 1.9000),
-    "LEU" => (1.0710, 2.4000, 3.6500, 0.9536, 7.5500, 2.0500),
-    "LYS" => (1.2471, 2.2750, 2.6500, 0.9716, 10.2000, 1.4000),
-    "MET" => (1.1749, 2.3250, 3.1000, 0.9634, 8.1250, 1.7500),
-    "PHE" => (1.1236, 2.3250, 3.0500, 0.9512, 8.1250, 1.7000),
-    "PRO" => (1.7762, 1.8000, 1.8000, 0.8030, 7.9000, 2.3000),
-    "SER" => (1.2016, 2.3250, 2.7000, 0.9419, 7.0250, 2.1500),
-    "THR" => (1.1503, 2.3500, 2.9500, 0.9314, 7.8750, 1.9500),
-    "TRP" => (1.0951, 2.3500, 3.0500, 0.9772, 8.8000, 1.5500),
-    "TYR" => (1.0999, 2.3500, 3.2500, 0.9639, 8.8250, 1.4000),
-    "VAL" => (1.1703, 2.2750, 3.0000, 0.9198, 7.5000, 2.0500),
+    "ALA" => (57.28044153, 2.4000, 2.6500, 66.54026485, 5.6750, 2.8500),
+    "ARG" => (49.00020239, 2.3250, 2.8000, 208.83752106, 10.1500, 1.3000),
+    "ASN" => (47.69597687, 2.3250, 3.1000, 121.88357235, 7.8500, 1.8000),
+    "ASP" => (47.58015283, 2.3000, 3.3000, 117.25198259, 7.6000, 1.7500),
+    "CYS" => (45.22808483, 2.5500, 3.3000, 88.43080907, 7.0000, 2.1500),
+    "GLN" => (49.87113498, 2.2750, 2.7500, 150.71472415, 8.6000, 1.5500),
+    "GLU" => (49.62990810, 2.3000, 2.9500, 143.74510937, 8.5000, 1.6000),
+    "GLY" => (106.62354789, 2.5500, 2.4000, 0.00000000, 1.0000, 1.0000),
+    "HIS" => (52.11513675, 2.1500, 2.6500, 159.61405854, 8.2250, 1.5000),
+    "ILE" => (38.08129648, 2.3500, 3.6500, 150.62752377, 7.8500, 1.9000),
+    "LEU" => (39.97282468, 2.4000, 3.6500, 151.75590342, 7.5500, 2.0500),
+    "LYS" => (51.93498055, 2.2750, 2.6500, 173.32858615, 10.2000, 1.4000),
+    "MET" => (46.88908457, 2.3250, 3.1000, 155.54670428, 8.1250, 1.7500),
+    "PHE" => (43.44197195, 2.3250, 3.0500, 178.43275974, 8.1250, 1.7000),
+    "PRO" => (70.41922504, 1.8000, 1.8000, 104.40685986, 7.9000, 2.3000),
+    "SER" => (55.15836477, 2.3250, 2.7000, 80.31995623, 7.0250, 2.1500),
+    "THR" => (45.37151199, 2.3500, 2.9500, 109.66396490, 7.8750, 1.9500),
+    "TRP" => (41.00919405, 2.3500, 3.0500, 225.25339742, 8.8000, 1.5500),
+    "TYR" => (42.74211467, 2.3500, 3.2500, 194.74924699, 8.8250, 1.4000),
+    "VAL" => (42.92086768, 2.2750, 3.0000, 123.19892652, 7.5000, 2.0500),
 )
 
 #
@@ -306,13 +272,11 @@ Use `PDBTools.sasa_particles` to compute the areas of a configuration.
 """
 struct SBMAccessibility
     params::SBMAccessibilityParameters
-    bbref::Vector{Float64}
-    scref::Vector{Float64}
     isgly::Vector{Bool}
-    # accessibility parameters of each bead. They are per-bead rather than
-    # global so that the residue-type-resolved model needs no branch in the
-    # inner loops, on the CPU or on the GPU: with `pertype=false` every bead
-    # simply carries the same values.
+    # accessibility parameters of each bead, per-bead rather than global so
+    # that the residue-type-resolved model needs no branch in the inner loops,
+    # on the CPU or on the GPU. `Abb` and `Asc` are amplitudes in Å²: the area
+    # the model gives a residue of that type with no neighbours at all.
     Abb::Vector{Float64}
     n0bb::Vector{Float64}
     pbb::Vector{Float64}
@@ -329,8 +293,6 @@ end
 
 function SBMAccessibility(top::StructureBasedModel; params::SBMAccessibilityParameters=SBMAccessibilityParameters())
     n = natoms(top)
-    bbref = Vector{Float64}(undef, n)
-    scref = Vector{Float64}(undef, n)
     isgly = Vector{Bool}(undef, n)
     Abb = Vector{Float64}(undef, n); n0bb = Vector{Float64}(undef, n); pbb = Vector{Float64}(undef, n)
     Asc = Vector{Float64}(undef, n); n0sc = Vector{Float64}(undef, n); psc = Vector{Float64}(undef, n)
@@ -338,27 +300,14 @@ function SBMAccessibility(top::StructureBasedModel; params::SBMAccessibilityPara
     cbwa = Vector{Float64}(undef, n); r0sc = Vector{Float64}(undef, n)
     for i in 1:n
         rtype = PDBTools.threeletter(top.resnames[i])
-        haskey(PDBTools.f_acc, rtype) || throw(ArgumentError("""\n
-            No reference accessible areas available for residue $(top.resnames[i])
-            (bead $i, interpreted as "$rtype"). The transfer model only covers the
-            twenty standard amino acids.
+        isgly[i] = rtype == "GLY"
+        haskey(SBM_ACCESSIBILITY_PERTYPE, rtype) || throw(ArgumentError("""\n
+            No accessibility parameters for residue $(top.resnames[i]) (bead $i,
+            interpreted as "$rtype"). The model only covers the twenty standard
+            amino acids.
 
         """))
-        bbref[i] = PDBTools.f_acc[rtype]["bb"]
-        scref[i] = PDBTools.f_acc[rtype]["sc"]
-        isgly[i] = rtype == "GLY"
-        if params.pertype
-            haskey(SBM_ACCESSIBILITY_PERTYPE, rtype) || throw(ArgumentError("""\n
-                No residue-type accessibility parameters for $rtype (bead $i).
-                Use `SBMAccessibilityParameters(; pertype=false)` for the generic model.
-
-            """))
-            q = SBM_ACCESSIBILITY_PERTYPE[rtype]
-            Abb[i], n0bb[i], pbb[i], Asc[i], n0sc[i], psc[i] = q
-        else
-            Abb[i], n0bb[i], pbb[i] = params.A_bb, params.n0_bb, params.p_bb
-            Asc[i], n0sc[i], psc[i] = params.A_sc, params.n0_sc, params.p_sc
-        end
+        Abb[i], n0bb[i], pbb[i], Asc[i], n0sc[i], psc[i] = SBM_ACCESSIBILITY_PERTYPE[rtype]
         if params.geometry && haskey(SBM_SIDECHAIN_GEOMETRY, rtype)
             cbL[i], cbwd[i], cbwa[i], r0sc[i] = SBM_SIDECHAIN_GEOMETRY[rtype]
         else
@@ -367,21 +316,21 @@ function SBMAccessibility(top::StructureBasedModel; params::SBMAccessibilityPara
         end
         isgly[i] && (cbL[i] = 0.0)
     end
-    return SBMAccessibility(params, bbref, scref, isgly, Abb, n0bb, pbb, Asc, n0sc, psc,
+    return SBMAccessibility(params, isgly, Abb, n0bb, pbb, Asc, n0sc, psc,
                             cbL, cbwd, cbwa, r0sc)
 end
 
 virtual_cb(x::AbstractVector, i::Integer, acc::SBMAccessibility) =
     virtual_cb(x, i, acc.cbL[i], acc.cbwd[i], acc.cbwa[i])
 
-Base.length(acc::SBMAccessibility) = length(acc.bbref)
+Base.length(acc::SBMAccessibility) = length(acc.isgly)
 
 function Base.show(io::IO, ::MIME"text/plain", acc::SBMAccessibility)
     print(io, chomp("""
     SBMAccessibility of $(length(acc)) beads
-        reference areas: backbone $(round(sum(acc.bbref); digits=1)) Å², side chains $(round(sum(acc.scref); digits=1)) Å²
+        unoccluded areas: backbone $(round(sum(acc.Abb); digits=1)) Å², side chains $(round(sum(acc.Asc); digits=1)) Å²
         burial switching distances: $(acc.params.r0_bb) Å (backbone), $(round(minimum(acc.r0sc);digits=2))–$(round(maximum(acc.r0sc);digits=2)) Å (side chains)
-        accessibility parameters: $(acc.params.pertype ? "residue-type-resolved" : "generic")
+        side-chain geometry: $(acc.params.geometry ? "per residue type" : "one value for all types")
     """))
 end
 
@@ -450,12 +399,12 @@ function accessible_areas(acc::SBMAccessibility, x::AbstractVector)
 end
 
 function _bb_area(acc::SBMAccessibility, n::Real, i::Integer)
-    return acc.bbref[i] * _accessibility(n, acc.Abb[i], acc.n0bb[i], acc.pbb[i])
+    return _accessibility(n, acc.Abb[i], acc.n0bb[i], acc.pbb[i])
 end
 
 function _sc_area(acc::SBMAccessibility, n::Real, i::Integer)
     acc.isgly[i] && return 0.0
-    return acc.scref[i] * _accessibility(n, acc.Asc[i], acc.n0sc[i], acc.psc[i])
+    return _accessibility(n, acc.Asc[i], acc.n0sc[i], acc.psc[i])
 end
 
 """
@@ -881,14 +830,14 @@ end
     bb, sc = accessible_areas(acc, x)
     @test all(>=(0), bb)
     @test all(>=(0), sc)
-    # The area cannot exceed the n -> 0 limit of its own channel, A * ref. For
-    # the side chain A < 1, so the reference itself bounds it; for the backbone
-    # A > 1, because the GXG reference already carries the flanking backbones
-    # and the burial coordinate now counts them, so `bb` may exceed `bbref` --
-    # at a chain terminus it should.
-    @test all(bb[i] <= acc.Abb[i] * acc.bbref[i] + 1e-8 for i in eachindex(bb))
-    @test all(sc[i] <= acc.Asc[i] * acc.scref[i] + 1e-8 for i in eachindex(sc))
-    @test all(sc[i] <= acc.scref[i] for i in eachindex(sc))   # A_sc < 1 throughout
+    # The amplitude is the n -> 0 limit of its own channel, so it bounds the
+    # area from above, and the bound is approached only where a residue has no
+    # neighbours at all.
+    @test all(bb[i] <= acc.Abb[i] + 1e-8 for i in eachindex(bb))
+    @test all(sc[i] <= acc.Asc[i] + 1e-8 for i in eachindex(sc))
+    # the amplitudes are areas, in Å², not fractions
+    @test all(>(20), acc.Abb)
+    @test all(acc.Asc[i] > 20 for i in eachindex(acc.Asc) if !acc.isgly[i])
     # glycines have no side chain
     @test all(sc[i] == 0 for i in eachindex(sc) if acc.isgly[i])
     @test occursin("SBMAccessibility of $(natoms(top)) beads", repr(MIME"text/plain"(), acc))

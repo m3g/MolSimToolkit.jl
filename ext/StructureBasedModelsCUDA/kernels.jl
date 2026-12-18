@@ -345,14 +345,12 @@ end
         de = zero(T)
         i = Int32(tid)
         while i <= nb
-            bref = tf(Af, L.obbref, i)
             ab = tf(Af, L.oAbb, i); nb0 = tf(Af, L.on0bb, i); pb = tf(Af, L.opbb, i)
-            de += cbb[cbase+i] * bref *
+            de += cbb[cbase+i] *
                   (_access(stbb[i], ab, nb0, pb) - _access(snbb[i], ab, nb0, pb))
             if ti(Ai, L.oisgly, i) == Int32(0)
-                sref = tf(Af, L.oscref, i)
                 as = tf(Af, L.oAsc, i); ns0 = tf(Af, L.on0sc, i); ps = tf(Af, L.opsc, i)
-                de += csc[cbase+i] * sref *
+                de += csc[cbase+i] *
                       (_access(stsc[i], as, ns0, ps) - _access(snsc[i], as, ns0, ps))
             end
             i += Int32(nt)
@@ -765,10 +763,10 @@ function _kernel_resync!(X, CB, NBB, NSC, ENE, ETOT, COND, cbb, csc,
         if P.hascos
             i = Int32(tid)
             while i <= nb
-                e += D(cbb[cbase+i]) * tf(Af, L.obbref, i) *
+                e += D(cbb[cbase+i]) *
                      _access(snbb[i], tf(Af, L.oAbb, i), tf(Af, L.on0bb, i), tf(Af, L.opbb, i))
                 if ti(Ai, L.oisgly, i) == Int32(0)
-                    e += D(csc[cbase+i]) * tf(Af, L.oscref, i) *
+                    e += D(csc[cbase+i]) *
                          _access(snsc[i], tf(Af, L.oAsc, i), tf(Af, L.on0sc, i), tf(Af, L.opsc, i))
                 end
                 i += Int32(nt)

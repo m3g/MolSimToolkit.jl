@@ -36,7 +36,6 @@ struct SBMLayout
     oat0::Int32; oakk::Int32
     odphi::Int32; odkk::Int32
     ocsig2::Int32; oceps::Int32
-    obbref::Int32; oscref::Int32
     oAbb::Int32; on0bb::Int32; opbb::Int32
     oAsc::Int32; on0sc::Int32; opsc::Int32
     ocbL::Int32; ocbwd::Int32; ocbwa::Int32; or0sc2::Int32
@@ -140,8 +139,6 @@ function pack_topology(::Type{T}, top::SBM.StructureBasedModel, index::SBM.SBMIn
     odkk = push_block!(F, T[d.kϕ for d in top.dihedrals])
     ocsig2 = push_block!(F, T[c.σ^2 for c in top.contacts])
     oceps = push_block!(F, T[c.ε for c in top.contacts])
-    obbref = push_block!(F, T[acc === nothing ? 0 : acc.bbref[i] for i in 1:nb])
-    oscref = push_block!(F, T[acc === nothing ? 0 : acc.scref[i] for i in 1:nb])
     # per-bead accessibility parameters: the residue-type-resolved model is
     # carried as data, so the kernels have one code path for both models
     oAbb = push_block!(F, T[acc === nothing ? 1 : acc.Abb[i] for i in 1:nb])
@@ -168,7 +165,7 @@ function pack_topology(::Type{T}, top::SBM.StructureBasedModel, index::SBM.SBMIn
         Int32(nw),
         obi, obj, oai, oaj, oak, odi, odj, odk, odl, odn, oci, ocj,
         oblist, oalist, odlist, oclist, oisgly,
-        obr0, obk, oat0, oakk, odphi, odkk, ocsig2, oceps, obbref, oscref,
+        obr0, obk, oat0, oakk, odphi, odkk, ocsig2, oceps,
         oAbb, on0bb, opbb, oAsc, on0sc, opsc,
         ocbL, ocbwd, ocbwa, or0sc2,
     )

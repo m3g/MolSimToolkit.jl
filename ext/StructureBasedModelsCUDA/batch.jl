@@ -113,7 +113,7 @@ function SBM.sbm_gpu_batch(
         """))
 
     # accessibility: taken from the first ladder that has a cosolvent; all of
-    # them must agree, since bbref/scref/isgly and the burial parameters are
+    # them must agree, since isgly and the burial parameters are
     # baked into the topology arrays
     acc = nothing
     for r in remds, s in r.replicas
