@@ -129,10 +129,6 @@ periodically exchanges their configurations.
 SBMReplicaExchange
 simulate!(::SBMReplicaExchange)
 simulate!(::AbstractVector{<:SBMReplicaExchange})
-exchange_ratio
-exchange_matrix
-replica_path
-occupancy_matrix
 ```
 
 ```@example sbm
@@ -152,6 +148,56 @@ remd = SBMReplicaExchange(top, x, 150, 230, 4;
 trajectories = simulate!(remd; nsweeps=20000, nequil=2000, nsample=1000)
 [ (t.temperature, sum(t.contacts)/length(t.contacts)) for t in trajectories ]
 ```
+
+### Did the ladder mix?
+
+A replica-exchange run is only worth the temperatures it actually connects, and
+the acceptance ratio alone does not say whether it connected them: a ladder can
+accept half of its attempts between every neighbouring pair and still leave a
+walker stuck at one end, if the exchanges that are accepted keep undoing each
+other. Four functions answer the question from different sides.
+
+```@docs
+exchange_ratio
+replica_path
+occupancy_matrix
+exchange_matrix
+```
+
+[`exchange_ratio`](@ref) is the first thing to look at and the weakest
+evidence: one number per neighbouring pair, which should be roughly uniform and
+neither near zero (rungs too far apart) nor near one (rungs so close that the
+ladder wastes replicas). [`replica_path`](@ref) is the strong evidence — the
+rung a given walker sat at after each attempt. A walker that travels the whole
+ladder end to end several times has carried the folded state up and the
+unfolded state down, which is the thing replica exchange is for.
+[`occupancy_matrix`](@ref) summarises all walkers at once: it tends to
+``1/N`` everywhere when the ladder mixes, and a row concentrated on a few rungs
+is a trapped walker. [`exchange_matrix`](@ref) is the raw record the other two
+are computed from, in the same convention as [`remd_data`](@ref
+MolSimToolkit.remd_data) for Gromacs, so a ladder run here and a ladder run
+there can be judged with the same code.
+
+```@example sbm
+remd = SBMReplicaExchange(top, x, 150, 230, 6; seed=1)
+simulate!(remd; nsweeps=4000, nequil=500)
+round.(exchange_ratio(remd); digits=3)
+```
+
+```@example sbm
+replica_path(remd, 1; stride=20)'   # the first walker's path up and down
+```
+
+```@example sbm
+round.(occupancy_matrix(remd); digits=3)
+```
+
+This short run makes the point on itself: the acceptance ratios are
+unremarkable, a uniform 0.15–0.35 between every pair, and the occupancy matrix
+is nowhere near the ``1/6 = 0.167`` of a mixed ladder — rows concentrated on
+the cold rungs, others on the hot ones, walkers that have not yet crossed. A
+production run is converged when those rows have flattened, not when the
+acceptance ratios look reasonable.
 
 ### Checkpoints and restarts
 
@@ -229,6 +275,73 @@ identity and concentration, and in starting configuration. Put conditions
 without a cosolvent in a batch of their own: mixing them with cosolvent
 conditions is correct, but the burial term is then computed for them too and
 simply multiplied by zero.
+
+#### How the campaign is mapped onto the device
+
+Two different limits decide how a campaign runs, and it is worth keeping them
+apart, because only one of them is usually binding.
+
+**Occupancy — how many replicas advance at once.** One replica is one thread
+block, so a campaign is `nladders × nreplicas` blocks. The device keeps
+`SMs × blocks per SM` of them resident at a time; that product is the *resident
+capacity*, and a pass through it is a *wave*. How many blocks fit on an SM is
+whichever of shared memory, threads per SM and the hardware block limit runs
+out first — for a 69-bead model at 32 threads per block, the kernel needs
+4672 B of shared memory, which allows 21 blocks per SM, so an RTX 4060 Ti with
+34 SMs holds 714 blocks resident: 29.8 ladders of 24 replicas.
+
+**Device memory — how many ladders are on the card at once.** Rarely binding:
+a replica of that model is about 2.2 kB, so fifty ladders of twenty-four
+replicas occupy 2.7 MiB of an 8 GiB card.
+
+From those two, three cases:
+
+*Fewer blocks than the capacity.* The remaining SMs sit idle, and the library
+cannot fix it — there is no work to put there. The fix is to give the device
+more conditions, and that is nearly free: the campaign below runs four ladders
+in 13 % of one wave, so twenty-five more ladders would finish in the same wall
+time. More cosolvents, more concentrations or more seeds all count.
+
+*More blocks than the capacity.* Nothing needs to be done, and nothing is: the
+blocks are independent Markov chains, so the scheduler starts the next as
+earlier ones retire. The campaign costs `ceil(blocks / capacity)` waves. The
+one thing to know is that every block runs the same number of sweeps, so a
+partly empty last wave costs as much as a full one. That is the whole of the
+sizing problem, and it is why forty ladders of twenty-four replicas measured
+8.53 µs per replica-sweep against 7.28 µs for fifty on the same card: both take
+two waves, but the second fills them better.
+
+*More ladders than fit in device memory.* The campaign is split into batches
+that run one after another, each packed, run and written back before the next
+is built. The batches are made even rather than filled to the brim and left
+with a remainder — ten ladders in two batches run as 5 and 5, not 6 and 4 —
+because a trailing batch of one ladder would pay for a whole wave to run it.
+The wave arithmetic in the report is then per batch, since the device only ever
+has one batch in flight.
+
+All of this is reported before anything is allocated. `verbose=true` is the
+default when `gpu=true`:
+
+```julia
+julia> trajectories = simulate!(remds; gpu=true, nsweeps=10^6, nequil=10^5);
+GPU plan: 4 ladders x 24 replicas = 96 blocks of 32 threads
+    device: NVIDIA GeForce RTX 4060 Ti, 34 SMs, 6182.4 MiB free of 7771.9 MiB
+    shared memory: 4672 B per block, so 21 blocks fit per SM
+    resident capacity: 714 blocks, so this runs in 1 wave, the last 13% full
+    batches: 1 of 4 ladders, 0.3 MiB on the device
+┌ Warning: The last of this campaign's 1 wave is only 13% full, and a
+│ wave costs the same whether it is full or not: 29 ladders would run in the
+│ same wall time as these 4, and 59 in one more wave. This device holds
+│ 29.8 ladders of 24 replicas per wave.
+```
+
+The warning appears when the last wave is less than 80 % full, and it gives the
+two campaign sizes that end on a wave boundary, below and above the present
+one. Growing to `below` is free; stopping at it is what makes a campaign
+efficient. A campaign that does not fit in memory at all fails here, with the
+numbers, rather than inside a kernel launch — raise `memory_fraction` (the
+fraction of free device memory the batch may use, 0.5 by default) or shrink the
+campaign.
 
 #### Precision
 
@@ -312,23 +425,6 @@ contributions possible at this resolution:
   detached side chain — quantities the estimator never needs. An accessible
   area is a property of the structure; the reference state belongs to the
   thermodynamics that is applied to the areas afterwards.
-
-!!! note "What fixes the backbone switching distance"
-    ``r_0^{bb}`` is not identifiable from the areas alone, and it is worth
-    knowing why before refitting the model. The ``i \pm 1`` contribution to
-    ``n^{bb}`` is nearly constant — 1.14 at an interior residue against 0.56 at
-    a chain terminus, because the Cα-Cα distance is fixed by the peptide
-    geometry — so what ``r_0^{bb}`` mostly sets is the size of a pedestal under
-    the coordinate, and a pedestal is what ``n_0^{bb}`` absorbs. Scanned over
-    2.5–6.0 Å with the amplitudes refitted at each value on 1061 training
-    domains, the held-out area error is accordingly flat across the middle of
-    that range: 2.9 % at 4.0 Å against 3.0 % at 4.5 Å.
-
-    What is not flat is the quantity the areas exist to produce. Over the same
-    interval the deviation of the backbone ``m``-value falls from 6.6 % to
-    0.3 %, which is what picks the shipped 4.5 Å. The amplitudes ``A`` are
-    fitted with it and mean nothing with another choice of ``r_0^{bb}``: the
-    two must be refitted together.
 
 The parameters ``A``, ``n_0`` and ``p``, the Cβ offset and direction, and the
 side-chain switching distance ``r_0^{sc}`` are all specific to the residue type:

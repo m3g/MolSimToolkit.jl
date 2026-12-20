@@ -166,12 +166,9 @@ const SBM_SIDECHAIN_GEOMETRY = Dict{String,NTuple{4,Float64}}(
 # Glycine carries (0, 1, 1) in the side-chain slots: it has no side chain, and
 # the model returns zero for it before the parameters are read.
 #
-# r0_bb belongs to this fit and cannot be changed on its own. It sets how
-# large a constant pedestal the i+-1 neighbours add to n_bb, which n0_bb then
-# absorbs, so the held-out area error barely moves across the middle of the
-# scanned range (2.9 % at 4.0 A, 3.0 % at 4.5 A on 1061 domains): the areas do
-# not identify it. The backbone m-value does -- 6.6 % deviation at 4.0 A
-# against 0.3 % at 4.5 A -- and that is what fixed the shipped value.
+# r0_bb belongs to this fit and cannot be changed on its own: it sets how large
+# a constant pedestal the flanking residues add to n_bb, which n0_bb then
+# absorbs. Changing it means refitting the amplitudes with it.
 #
 const SBM_ACCESSIBILITY_PERTYPE = Dict{String,NTuple{6,Float64}}(
     "ALA" => (57.27832200, 2.4000, 2.6500, 66.54199600, 5.6750, 2.8500),

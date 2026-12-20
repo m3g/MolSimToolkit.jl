@@ -85,6 +85,11 @@ end
 # resident blocks the device can hold at once: one full wave
 _resident_capacity(p::SBMGPUPlan) = p.nsm * p.blocks_per_sm
 
+# Blocks of one kernel launch. A batch is the unit of work the device sees:
+# when the campaign is split, the batches run one after another, so the wave
+# arithmetic is about the batch and not about the campaign.
+_blocks_per_batch(p::SBMGPUPlan) = p.ladders_per_batch * p.nreplicas
+
 _mib(b) = @sprintf("%.1f MiB", b / 1024^2)
 
 #
@@ -97,7 +102,7 @@ _mib(b) = @sprintf("%.1f MiB", b / 1024^2)
 function _wave_advice(p::SBMGPUPlan)
     cap = _resident_capacity(p)
     per_wave = cap / p.nreplicas
-    k = max(1, ceil(Int, p.nblocks / cap))
+    k = max(1, ceil(Int, _blocks_per_batch(p) / cap))
     below = fld(k * cap, p.nreplicas)
     above = fld((k + 1) * cap, p.nreplicas)
     return (below=below, above=above, per_wave=per_wave)
@@ -105,15 +110,16 @@ end
 
 function Base.show(io::IO, ::MIME"text/plain", p::SBMGPUPlan)
     cap = _resident_capacity(p)
-    waves = p.nblocks / cap
+    waves = _blocks_per_batch(p) / cap
     nwaves = ceil(Int, waves)
     tail = waves - (nwaves - 1)
+    each = p.nbatches == 1 ? "this runs" : "each batch runs"
     print(io, chomp("""
     GPU plan: $(p.nladders) ladders x $(p.nreplicas) replicas = $(p.nblocks) blocks of $(p.nthreads) threads
         device: $(p.device), $(p.nsm) SMs, $(_mib(p.free_bytes)) free of $(_mib(p.total_bytes))
         shared memory: $(p.shmem) B per block, so $(p.blocks_per_sm) blocks fit per SM
-        resident capacity: $cap blocks, so this runs in $nwaves wave$(nwaves == 1 ? "" : "s"), the last $(@sprintf("%.0f%%", 100tail)) full
-        batches: $(p.nbatches) of up to $(p.ladders_per_batch) ladder$(p.ladders_per_batch == 1 ? "" : "s"), $(_mib(p.batch_bytes)) on the device
+        resident capacity: $cap blocks, so $each in $nwaves wave$(nwaves == 1 ? "" : "s"), the last $(@sprintf("%.0f%%", 100tail)) full
+        batches: $(p.nbatches) of $(p.ladders_per_batch) ladder$(p.ladders_per_batch == 1 ? "" : "s"), $(_mib(p.batch_bytes)) on the device
     """))
     println(io)
     # A wave is paid for whether or not it is full, so a campaign is the wrong
@@ -122,9 +128,9 @@ function Base.show(io::IO, ::MIME"text/plain", p::SBMGPUPlan)
     if tail < 0.8
         a = _wave_advice(p)
         @warn chomp("""
-        The last of this campaign's $nwaves wave$(nwaves == 1 ? "" : "s") is only $(@sprintf("%.0f%%", 100tail)) full, and a
+        The last of $(p.nbatches == 1 ? "this campaign's" : "each batch's") $nwaves wave$(nwaves == 1 ? "" : "s") is only $(@sprintf("%.0f%%", 100tail)) full, and a
         wave costs the same whether it is full or not: $(a.below) ladders would run in the
-        same wall time as these $(p.nladders), and $(a.above) in one more wave. This device holds
+        same wall time as these $(p.ladders_per_batch), and $(a.above) in one more wave. This device holds
         $(@sprintf("%.1f", a.per_wave)) ladders of $(p.nreplicas) replicas per wave.
         """)
     end
@@ -287,9 +293,11 @@ end
 
     # The plan is printed on the host, so it must be readable without a device.
     # A campaign that ends on a full wave is reported and left alone;
-    using MolSimToolkit.StructureBasedModels: SBMGPUPlan, _resident_capacity, _wave_advice
+    using MolSimToolkit.StructureBasedModels: SBMGPUPlan, _resident_capacity,
+        _wave_advice, _blocks_per_batch
     full = SBMGPUPlan("test device", 34, 17, 8, 136, 32, 4096, 2, 17, 1, 10^8, 10^9, 8 * 10^9)
     @test _resident_capacity(full) == 68
+    @test _blocks_per_batch(full) == 136
     report = sprint(show, MIME"text/plain"(), full)
     @test occursin("17 ladders x 8 replicas = 136 blocks", report)
     @test occursin("resident capacity: 68 blocks, so this runs in 2 waves", report)
@@ -301,4 +309,14 @@ end
     @test advice.above == 8
     @test advice.per_wave ≈ 68 / 24
     @test_logs (:warn,) match_mode = :any show(IOBuffer(), MIME"text/plain"(), thin)
+
+    # When the campaign is split, the waves are counted per batch: the device
+    # runs one batch at a time, so the whole campaign is never in flight.
+    split = SBMGPUPlan("test device", 34, 40, 8, 320, 32, 4096, 2, 10, 4, 10^8, 10^9, 8 * 10^9)
+    @test _blocks_per_batch(split) == 80
+    sreport = sprint(show, MIME"text/plain"(), split)
+    @test occursin("40 ladders x 8 replicas = 320 blocks", sreport)
+    @test occursin("so each batch runs in 2 waves", sreport)
+    @test occursin("batches: 4 of 10 ladders", sreport)
+    @test _wave_advice(split).below == 17   # per batch, not for the campaign
 end

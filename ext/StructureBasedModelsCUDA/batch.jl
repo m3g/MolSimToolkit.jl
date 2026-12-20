@@ -364,8 +364,13 @@ function SBM._gpu_plan(
         Free device memory, raise `memory_fraction`, or use the CPU sampler.
 
     """))
-    ladders_per_batch = min(Int(fits), nlad)
-    nbatches = cld(nlad, ladders_per_batch)
+    # The batches are then made even rather than filled to the brim and left
+    # with a remainder: the number of batches is set by what fits, but a last
+    # batch of one ladder would pay a whole wave for it. Spreading the ladders
+    # over the batches it takes costs no extra batch -- `cld` of the even size
+    # never exceeds `fits` -- and takes waves off the end.
+    nbatches = cld(nlad, min(Int(fits), nlad))
+    ladders_per_batch = cld(nlad, nbatches)
     batch_bytes = fixed + ladders_per_batch * bytes_per_ladder
 
     return SBM.SBMGPUPlan(
