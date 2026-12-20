@@ -343,4 +343,20 @@ _reset_statistics!(dyn::SBMDynamics) = dyn
     @test all(t -> length(t) > 0, trajs)
     @test sum(remd.naccepted) > 0
     @test propagate!(remd.replicas[1], 10) === remd.replicas[1]
+
+    # the driver: equilibration first, then one sample every `nsample` steps
+    using MolSimToolkit.StructureBasedModels: acceptance_ratio
+    sd = SBMDynamics(top, x; temperature=150.0, dt=0.005, seed=8)
+    traj = simulate!(sd; nsteps=2000, nequil=500, nsample=100, save_positions=true)
+    @test length(traj) == 20
+    @test length(traj.positions) == 20
+    @test traj.temperature == 150.0
+    @test sd.nsteps == 2500
+    @test all(isfinite, traj.energy)
+    @test_throws ArgumentError simulate!(sd; nsteps=10, nsample=0)
+    # the dynamics accepts every step, which is what replica exchange reads
+    @test acceptance_ratio(sd) == 1.0
+    @test occursin("SBMDynamics of $(length(x)) beads", sprint(show, MIME"text/plain"(), sd))
+    @test occursin("no cosolvent", sprint(show, MIME"text/plain"(), sd))
+    @test occursin("urea", sprint(show, MIME"text/plain"(), dc))
 end

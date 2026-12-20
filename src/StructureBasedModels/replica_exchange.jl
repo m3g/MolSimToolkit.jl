@@ -492,4 +492,10 @@ end
     @test fresh.walker == 1:length(temperatures)
     @test isempty(fresh.exchange_history)
     @test size(exchange_matrix(fresh)) == (0, length(temperatures))
+
+    # the ladder can be given as its ends and its size instead of as a vector
+    ends = SBMReplicaExchange(top, x0, first(temperatures), last(temperatures),
+        length(temperatures); parallel=false, seed=3)
+    @test ends.temperatures ≈ temperatures
+    @test nreplicas(ends) == length(temperatures)
 end

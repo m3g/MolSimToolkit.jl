@@ -338,6 +338,24 @@ end
     @test top2.σnc ≈ top.σnc rtol = 1e-6
     rm(tmp; force=true)
 
+    # the four-bead chain has no native contacts, so the round trip above never
+    # sees the [ pairs ] and [ exclusions ] sections: a real protein does
+    using PDBTools
+    using LazyArtifacts
+    prot = StructureBasedModel(read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein"))
+    @test ncontacts(prot) > 0
+    tmpp = tempname() * ".top"
+    write_smog_topology(tmpp, prot)
+    prot2 = read_smog_topology(tmpp)
+    @test natoms(prot2) == natoms(prot)
+    @test ncontacts(prot2) == ncontacts(prot)
+    @test all(c1.i == c2.i && c1.j == c2.j for (c1, c2) in zip(prot.contacts, prot2.contacts))
+    @test all(isapprox(c1.ε, c2.ε; rtol=1e-6) for (c1, c2) in zip(prot.contacts, prot2.contacts))
+    @test all(isapprox(c1.σ, c2.σ; rtol=1e-6) for (c1, c2) in zip(prot.contacts, prot2.contacts))
+    # every native contact is written as an exclusion and read back as one
+    @test issubset(Set((c.i, c.j) for c in prot.contacts), Set(prot2.exclusions))
+    rm(tmpp; force=true)
+
     # .gro round-trip
     p = [SVector(0.0, 0.0, 0.0), SVector(3.8, 0.0, 0.0), SVector(3.8, 3.8, 0.0), SVector(0.0, 3.8, 0.0)]
     tmpgro = tempname() * ".gro"

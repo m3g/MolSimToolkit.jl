@@ -351,4 +351,31 @@ end
     @test all(2.8 < b.r0 < 3.95 for b in top_clean.bonds)
     # the warning can be silenced
     @test_logs StructureBasedModel(gapped; warn_chain_breaks=false)
+
+    # the model can be built from a file as well as from the atoms
+    from_file = StructureBasedModel(PDBTools.test_file("1MJC_native.pdb"))
+    @test natoms(from_file) == natoms(top)
+    @test ncontacts(from_file) == ncontacts(top)
+
+    # The pair search has two implementations, chosen by size, and they must
+    # agree: the direct loop below 500 particles and CellListMap above it.
+    using MolSimToolkit.StructureBasedModels: _pairs_within
+    using Random: MersenneTwister
+    rng = MersenneTwister(1)
+    brute(p, c) = Set((i, j) for i in 1:length(p)-1, j in 1:length(p)
+                      if j > i && sum(abs2, p[i] - p[j]) < c^2)
+    for n in (200, 600)   # below and above the threshold, the two branches
+        p = [30 * SVector{3,Float64}(rand(rng, 3)) for _ in 1:n]
+        @test Set(_pairs_within(p, 6.0)) == brute(p, 6.0)
+    end
+
+    # the positions-and-names constructor finds the contacts of a chain long
+    # enough to have any: a four-bead square has none at a separation of 4.
+    # This is an α-helical Cα trace: 100° and 1.5 Å per residue, on a 2.3 Å
+    # radius, which puts i,i+4 at about 6 Å.
+    coords = [SVector(2.3 * cos(deg2rad(100k)), 2.3 * sin(deg2rad(100k)), 1.5k) for k in 1:20]
+    helix = StructureBasedModel(coords, fill("ALA", 20))
+    @test natoms(helix) == 20
+    @test ncontacts(helix) > 0
+    @test all(c.j - c.i >= 4 for c in helix.contacts)
 end

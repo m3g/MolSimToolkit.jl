@@ -166,9 +166,12 @@ const SBM_SIDECHAIN_GEOMETRY = Dict{String,NTuple{4,Float64}}(
 # Glycine carries (0, 1, 1) in the side-chain slots: it has no side chain, and
 # the model returns zero for it before the parameters are read.
 #
-# r0_bb was refitted with the rest rather than carried over: with the
-# neighbours counted it sets how large a constant pedestal they add, and the
-# value that suited the convention that excluded them does not suit this one.
+# r0_bb belongs to this fit and cannot be changed on its own. It sets how
+# large a constant pedestal the i+-1 neighbours add to n_bb, which n0_bb then
+# absorbs, so the held-out area error barely moves across the middle of the
+# scanned range (2.9 % at 4.0 A, 3.0 % at 4.5 A on 1061 domains): the areas do
+# not identify it. The backbone m-value does -- 6.6 % deviation at 4.0 A
+# against 0.3 % at 4.5 A -- and that is what fixed the shipped value.
 #
 const SBM_ACCESSIBILITY_PERTYPE = Dict{String,NTuple{6,Float64}}(
     "ALA" => (57.27832200, 2.4000, 2.6500, 66.54199600, 5.6750, 2.8500),
@@ -939,6 +942,52 @@ end
     sim0 = SBMSimulation(top, x; temperature=170.0, seed=5, cosolvent=SBMCosolvent("urea"; concentration=0.0))
     @test cosolvent_energy(sim0.cosolvent) ≈ 0.0
     @test sim0.energy ≈ energy(top, x)
+
+    # The area function itself: the amplitude at zero burial, and a negative
+    # burial -- which a trial move can produce by cancellation -- clamped to it
+    using MolSimToolkit.StructureBasedModels: _accessibility, _bb_area, _sc_area
+    @test _accessibility(0.0, 50.0, 2.0, 3.0) ≈ 50.0
+    @test _accessibility(-1.0, 50.0, 2.0, 3.0) ≈ 50.0
+    @test _accessibility(2.0, 50.0, 2.0, 3.0) ≈ 50.0 * exp(-1)
+    @test 0 < _bb_area(acc, 2.0, 1) < acc.Abb[1]
+    @test _bb_area(acc, 0.0, 1) ≈ acc.Abb[1]
+    igly = findfirst(acc.isgly)
+    if !isnothing(igly)
+        @test _sc_area(acc, 1.0, igly) == 0.0   # glycine has no side chain
+    end
+    insc = findfirst(!, acc.isgly)
+    @test _sc_area(acc, 0.0, insc) ≈ acc.Asc[insc]
+    @test occursin("burial switching distances", sprint(show, MIME"text/plain"(), acc))
+
+    # The PDBTools interface returns the same areas, split and summed
+    parts = sasa_particles(acc, x)
+    bb, sc = accessible_areas(acc, x)
+    @test parts.backbone == bb
+    @test parts.sidechain == sc
+    @test parts.total ≈ bb .+ sc
+    @test sasa_particles(top, x).total ≈ parts.total
+
+    # Replica exchange swaps the cosolvent state with the configuration. At
+    # equal composition the energies travel with it; at different composition
+    # they cannot, because the coefficients scale with the concentration, and
+    # each side is recomputed instead.
+    using MolSimToolkit.StructureBasedModels: _exchange_cosolvent!
+    a = SBMSimulation(top, x; temperature=150.0, seed=11, cosolvent=SBMCosolvent("urea"; concentration=2.0))
+    b = SBMSimulation(top, x; temperature=190.0, seed=12, cosolvent=SBMCosolvent("urea"; concentration=2.0))
+    sweep!(a, 50); sweep!(b, 50)
+    ea, eb = a.cosolvent.energy, b.cosolvent.energy
+    nbb_a = copy(a.cosolvent.nbb)
+    _exchange_cosolvent!(a, b)
+    @test a.cosolvent.energy == eb
+    @test b.cosolvent.energy == ea
+    @test b.cosolvent.nbb == nbb_a
+
+    c = SBMSimulation(top, x; temperature=190.0, seed=13, cosolvent=SBMCosolvent("urea"; concentration=4.0))
+    sweep!(c, 50)
+    _exchange_cosolvent!(a, c)
+    @test a.cosolvent.energy ≈ _cosolvent_energy(a.cosolvent) rtol = 1e-10
+    @test c.cosolvent.energy ≈ _cosolvent_energy(c.cosolvent) rtol = 1e-10
+    @test a.cosolvent.energy != c.cosolvent.energy
 
     # Invalid input
     @test_throws ArgumentError SBMCosolvent("not_a_cosolvent")

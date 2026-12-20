@@ -267,4 +267,38 @@ end
     end
     # the vector form must reject an empty campaign whatever the device
     @test_throws ArgumentError simulate!(MolSimToolkit.SBMReplicaExchange[]; gpu=false)
+
+    # and with `gpu=false` it is the loop over the ladders, on any machine
+    using PDBTools
+    using LazyArtifacts
+    using StaticArrays: SVector
+    using MolSimToolkit.StructureBasedModels: temperature_ladder
+    ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
+    top = StructureBasedModel(ats)
+    x = [SVector{3,Float64}(position(at)) for at in ats if name(at) == "CA"]
+    remds = [
+        SBMReplicaExchange(top, x, temperature_ladder(140.0, 160.0, 2);
+            nexchange=10, parallel=false, seed=s)
+        for s in 1:2
+    ]
+    trajs = simulate!(remds; gpu=false, nsweeps=200, nequil=100, nsample=50)
+    @test length(trajs) == 2
+    @test all(t -> length(t) == 2, trajs)
+
+    # The plan is printed on the host, so it must be readable without a device.
+    # A campaign that ends on a full wave is reported and left alone;
+    using MolSimToolkit.StructureBasedModels: SBMGPUPlan, _resident_capacity, _wave_advice
+    full = SBMGPUPlan("test device", 34, 17, 8, 136, 32, 4096, 2, 17, 1, 10^8, 10^9, 8 * 10^9)
+    @test _resident_capacity(full) == 68
+    report = sprint(show, MIME"text/plain"(), full)
+    @test occursin("17 ladders x 8 replicas = 136 blocks", report)
+    @test occursin("resident capacity: 68 blocks, so this runs in 2 waves", report)
+    @test occursin("MiB", report)
+    # one that ends on a nearly empty wave warns, and says what would fill it
+    thin = SBMGPUPlan("test device", 34, 3, 24, 72, 32, 4096, 2, 3, 1, 10^8, 10^9, 8 * 10^9)
+    advice = _wave_advice(thin)
+    @test advice.below == 5   # 5 ladders of 24 cost the same 2 waves as these 3
+    @test advice.above == 8
+    @test advice.per_wave ≈ 68 / 24
+    @test_logs (:warn,) match_mode = :any show(IOBuffer(), MIME"text/plain"(), thin)
 end

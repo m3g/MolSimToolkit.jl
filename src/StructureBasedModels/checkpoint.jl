@@ -514,4 +514,9 @@ end
     @test_throws ArgumentError write_checkpoint(joinpath(dir, "nodir", "x.ckp"), piece)
     @test read(file) == before
     @test isempty(filter(f -> startswith(f, "jl_"), readdir(dir)))  # no temporary left behind
+    # and a write that fails while it is being written leaves none either: the
+    # checkpoint is built in a temporary file and moved into place only once
+    @test_throws InexactError write_checkpoint(file, piece; sweep=big(2)^63)
+    @test read(file) == before
+    @test isempty(filter(f -> startswith(f, "jl_"), readdir(dir)))
 end

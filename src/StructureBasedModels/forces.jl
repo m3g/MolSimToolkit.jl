@@ -413,4 +413,17 @@ end
             @test num ≈ fc[i][c] rtol = 1e-4 atol = 1e-6
         end
     end
+
+    # The Cβ Jacobians can be asked for with the parameter set rather than with
+    # the three geometric constants unpacked; both must give the same matrices,
+    # and a terminal bead has no Cβ to displace.
+    using MolSimToolkit.StructureBasedModels: _cb_jacobians, SBMAccessibilityParameters
+    using LinearAlgebra: I
+    par = SBMAccessibilityParameters()
+    @test _cb_jacobians(xnat, 2, par) ===
+          _cb_jacobians(xnat, 2, par.cb_offset, par.cb_bisector, par.cb_normal)
+    Jprev, Jself, Jnext = _cb_jacobians(xnat, 1, par)
+    @test Jprev == zero(Jprev)
+    @test Jnext == zero(Jnext)
+    @test Jself == I
 end

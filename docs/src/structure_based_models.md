@@ -313,18 +313,22 @@ contributions possible at this resolution:
   area is a property of the structure; the reference state belongs to the
   thermodynamics that is applied to the areas afterwards.
 
-!!! note "Why the backbone switching distance is 4.5 Å and not 4.0 Å"
-    The ``i \pm 1`` contribution is nearly constant — 1.14 for an interior
-    residue against 0.56 at a chain terminus, because the Cα-Cα distance is
-    fixed by the peptide geometry — so counting it mostly shifts the
-    coordinate, and ``n_0^{bb}`` absorbs the shift. What it does change is how
-    much of the coordinate's range is pedestal, which is set by ``r_0^{bb}``.
-    Refitted over 2.5–6.0 Å on 1061 training domains, the held-out area error
-    is flat between 4.0 and 4.5 Å (2.9 % and 3.0 %) while the deviation of the
-    backbone m-value falls from 6.6 % to 0.3 %, so 4.5 Å is the shipped value.
-    Carrying over the 4.0 Å that suited the convention which excluded the
-    neighbours is what makes this change look like a regression: the geometry
-    has to be refitted with the rest.
+!!! note "What fixes the backbone switching distance"
+    ``r_0^{bb}`` is not identifiable from the areas alone, and it is worth
+    knowing why before refitting the model. The ``i \pm 1`` contribution to
+    ``n^{bb}`` is nearly constant — 1.14 at an interior residue against 0.56 at
+    a chain terminus, because the Cα-Cα distance is fixed by the peptide
+    geometry — so what ``r_0^{bb}`` mostly sets is the size of a pedestal under
+    the coordinate, and a pedestal is what ``n_0^{bb}`` absorbs. Scanned over
+    2.5–6.0 Å with the amplitudes refitted at each value on 1061 training
+    domains, the held-out area error is accordingly flat across the middle of
+    that range: 2.9 % at 4.0 Å against 3.0 % at 4.5 Å.
+
+    What is not flat is the quantity the areas exist to produce. Over the same
+    interval the deviation of the backbone ``m``-value falls from 6.6 % to
+    0.3 %, which is what picks the shipped 4.5 Å. The amplitudes ``A`` are
+    fitted with it and mean nothing with another choice of ``r_0^{bb}``: the
+    two must be refitted together.
 
 The parameters ``A``, ``n_0`` and ``p``, the Cβ offset and direction, and the
 side-chain switching distance ``r_0^{sc}`` are all specific to the residue type:
