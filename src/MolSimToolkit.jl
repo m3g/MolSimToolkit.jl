@@ -85,6 +85,7 @@ include("./datastructures/Frame.jl")
 include("./datastructures/PlainCoordinates.jl")
 include("./datastructures/Trajectory.jl")
 include("./datastructures/Simulation.jl")
+include("./datastructures/write_trajectory.jl")
 
 # Structural properties
 include("./miscellaneous_functions/distances.jl")

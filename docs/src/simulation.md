@@ -144,6 +144,22 @@ returns a `Simulation` whose frames are the configurations it sampled, held as
 PlainCoordinates
 ```
 
+### Writing frames out
+
+Frames held in memory vanish with the session. [`save_trajectory`](@ref) writes
+them to a file, in the format the extension names, through the same library
+that reads one; what is written is the current frame range, in order, so it is
+also how a long trajectory is thinned or cut down to a part worth keeping.
+
+```julia
+sim = Simulation("system.pdb", "trajectory.dcd"; step=10)
+save_trajectory(sim, "every_tenth.dcd")
+```
+
+```@docs
+save_trajectory
+```
+
 ### Multiple trajectory files
 
 A simulation split into several trajectory files (for example, sequential runs of the
