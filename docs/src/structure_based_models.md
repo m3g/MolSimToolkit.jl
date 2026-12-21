@@ -90,21 +90,31 @@ move rotates half of the chain and therefore costs ``O(N^2)`` by itself: for
 models of more than a few hundred beads, lower its probability (see
 [`SBMSimulation`](@ref)).
 
-The non-native repulsion is evaluated over all pairs by default (`cutoff=Inf`),
-which for the sizes typical of structure-based models is faster than building
-cell lists; setting a finite `cutoff` switches to
-[CellListMap](https://m3g.github.io/CellListMap.jl). Measured on one core, for a
-full energy evaluation:
+The non-native repulsion is evaluated over all pairs by default (`cutoff=Inf`).
+Nothing picks a method by system size: a finite `cutoff` is what switches the
+evaluation to [CellListMap](https://m3g.github.io/CellListMap.jl), and it has to
+be asked for. Measured on one core, for a full energy evaluation at a 10 Å
+cutoff — already far outside a repulsion worth 2·10⁻⁴ kJ/mol at 8 Å:
 
-| beads | all pairs | cell lists |
-|--:|--:|--:|
-| 60 | 17 μs | 54 μs |
-| 155 | 94 μs | 125 μs |
-| 500 | 883 μs | 306 μs |
-| 2000 | 14.0 ms | 1.13 ms |
-| 10000 | 342 ms | 5.50 ms |
+| system | beads | all pairs | cell lists |
+|:--|--:|--:|--:|
+| 1MJC | 69 | 24 μs | 50 μs |
+| 2BU4 | 104 | 47 μs | 58 μs |
+| 2SNS | 141 | 86 μs | 71 μs |
+| 1OT8 | 204 | 172 μs | 101 μs |
+| lattice | 500 | 993 μs | 190 μs |
+| lattice | 2000 | 15.0 ms | 578 μs |
+| lattice | 10000 | 375 ms | 2.91 ms |
 
-so the crossover is near 250 beads.
+The first four are folded proteins; the rest are compact chains on a cubic
+lattice at the density of a folded Cα trace. The crossover is near 120 beads,
+and it barely moves with the cutoff — between 8 and 12 Å it stays between 113
+and 141 beads. All-pairs is therefore the right default only for small models:
+from a couple of hundred beads up, a cutoff is worth setting.
+
+On a GPU the choice does not exist. The CUDA kernels always enumerate every
+pair, and a `cutoff` there spares the energy evaluation but not the
+enumeration — see [Running on a GPU](@ref).
 
 ```@docs
 SBMSimulation
@@ -268,6 +278,15 @@ trajs = simulate!(batch; nsweeps=10^6, nequil=10^5, nsample=200)
 [`SBMTrajectory`](@ref). On return the final state of every replica has been
 written back into the `SBMSimulation` objects of `remds`, so
 [`write_checkpoint`](@ref MolSimToolkit.StructureBasedModels.write_checkpoint) and every analysis function work unchanged.
+
+There are no cell lists on the device. Every replica holds its coordinates in
+the thread block's shared memory, and the repulsion is a flat parallel loop over
+the pairs — moved × all beads for a move, all pairs for a full energy — with the
+`cutoff` applied as a distance test inside it. A cutoff therefore saves the
+energy arithmetic but not the enumeration, so the cost is ``O(N^2)`` per sweep
+whatever the cutoff. Nothing is lost by that at the sizes a batched campaign is
+for: building and rebuilding a cell list per block would cost more than the
+pairs it skips.
 
 The ladders must share one topology, one `nexchange`, one move mix and one set
 of accessibility parameters; they may differ in temperature, in cosolvent
