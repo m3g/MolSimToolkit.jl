@@ -15,9 +15,11 @@ struct Point3D{T} <: FieldVector{3,T}
 end
 
 """
-    Frame
+    Frame{T}
 
-Structure that contains the data of a trajectory frame.
+Structure that contains the data of a trajectory frame. The type parameter is
+the source the frame was read from: `Frame{Chemfiles.Frame}` for a frame of a
+trajectory file, `Frame{<:PlainCoordinates}` for one held in memory.
 
 Public interface:
 
@@ -27,7 +29,7 @@ Public interface:
 The fields of `Frame` are considered internal and should not be accessed directly. Use the provided functions instead.
 
 """
-struct Frame{T<:Chemfiles.Frame}
+struct Frame{T}
     frame::T
     positions::Vector{Point3D{Float64}}
     unitcell_matrix::MMatrix{3,3,Float64,9}
@@ -39,7 +41,7 @@ function Frame(cf::Chemfiles.Frame)
     unitcell_matrix = MMatrix{3,3,Float64,9}(transpose(Chemfiles.matrix(Chemfiles.UnitCell(cf))))
     return Frame(cf, positions, unitcell_matrix)
 end
-Base.show(io::IO, f::Frame) = print(io, "Frame{Chemfiles.Frame} - first atom position: $(positions(f)[1])")
+Base.show(io::IO, f::Frame{T}) where {T} = print(io, "Frame{$T} - first atom position: $(positions(f)[1])")
 
 """
     positions(frame::Frame)

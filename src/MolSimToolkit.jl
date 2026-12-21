@@ -82,6 +82,7 @@ include("../test/Testing.jl")
 
 # Data structures
 include("./datastructures/Frame.jl")
+include("./datastructures/PlainCoordinates.jl")
 include("./datastructures/Trajectory.jl")
 include("./datastructures/Simulation.jl")
 

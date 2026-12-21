@@ -62,7 +62,7 @@ julia> pdb = read_pdb(MolSimToolkit.Testing.test_file("protein_tmao.pdb")); # pr
 julia> trajectory = MolSimToolkit.Testing.test_file("protein_tmao.dcd");
 
 julia> simulation = Simulation(pdb, trajectory)
-Simulation 
+Simulation{StandardSimulationType}
     Atom type: Atom
     PDB file: -
     Trajectory file: /home/leandro/.julia/artifacts/21f7d440d222311fcbad28111ac26a395e2a7903/protein_tmao.dcd

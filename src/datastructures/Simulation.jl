@@ -1,4 +1,6 @@
 export Simulation
+export AbstractSimulationType, StandardSimulationType
+export simulation_kind
 export Trajectory
 export Frame
 export UnitCell
@@ -18,6 +20,28 @@ export path_trajectory
 export get_frame!
 export goto_frame!
 export get_atoms
+
+"""
+    AbstractSimulationType
+
+Supertype of the kinds a [`Simulation`](@ref) can be. The kind is the first
+type parameter of a `Simulation`, and it is what lets an analysis dispatch on
+the sort of simulation it is given rather than on what its frames happen to
+contain. [`StandardSimulationType`](@ref) is the default.
+
+"""
+abstract type AbstractSimulationType end
+
+"""
+    StandardSimulationType
+
+Default kind of a [`Simulation`](@ref): a topology and a conventional
+trajectory, read from a file on disk or held in memory as
+[`PlainCoordinates`](@ref). An analysis written for a conventional trajectory,
+and making no assumption beyond it, dispatches on this.
+
+"""
+struct StandardSimulationType <: AbstractSimulationType end
 
 """
     Simulation(pdb_file::String, trajectory_file::String; frames=[1,2,3,5], unitcell=nothing)
@@ -130,6 +154,7 @@ julia> for (i, frame) in enumerate(simulation)
 ```
 """
 mutable struct Simulation{
+    Kind<:AbstractSimulationType,
     AtomType,
     V<:AbstractVector{<:AtomType},
     F<:Frame,
@@ -162,7 +187,7 @@ function show(io::IO, sim::Simulation)
         print(io, "Simulation($pdb, $(join(basename.(_trajectory_files(sim)), ", ")))")
     else
         print(io, chomp("""
-        Simulation 
+        Simulation{$(simulation_kind(sim))}
             Atom type: $(eltype(sim.atoms))
             PDB file: $(isnothing(sim.pdb_file) ? "-" : path_pdb(sim))
             $(_print_trajectory_files(sim))
@@ -172,8 +197,16 @@ function show(io::IO, sim::Simulation)
             Current frame: $(frame_index(sim))
         """))
         isnothing(sim.unitcell) || print(io, "\n    Fixed unit cell: $(sim.unitcell)")
+        print(io, _show_extra(sim))
     end
 end
+
+#
+# What a kind of simulation has to say about itself beyond the trajectory and
+# the frames: the extension point by which a `Simulation` of a kind defined
+# elsewhere adds its own lines to the display. The default is to add nothing.
+#
+_show_extra(::Simulation) = ""
 
 _trajectory_files(sim::Simulation) = vcat(path_trajectory(sim))
 
@@ -233,20 +266,31 @@ is specified, the Simulation will iterate over the frames in the range.
 This function is not supposed to be called directly. Use the Simulation(file) function.
 
 =#
-function Simulation(
+function Simulation{Kind}(
     pdb_file::Union{Nothing,String},
     atoms::AbstractVector{AtomType},
     trajectory::Trajectory,
     frames, first, last, step, unitcell
-) where {AtomType}
+) where {Kind<:AbstractSimulationType,AtomType}
     frame_range = _set_range(trajectory, frames, first, last, step)
     frame = read(trajectory)
     read_lock = ReentrantLock()
     frame_index = 1
     uc = _fixed_unitcell(atoms, unitcell)
-    simulation = Simulation(pdb_file, atoms, frame_range, frame, frame_index, trajectory, uc, read_lock)
+    simulation = Simulation{Kind}(pdb_file, atoms, frame_range, frame, frame_index, trajectory, uc, read_lock)
     restart!(simulation)
     return simulation
+end
+
+# Fills in the remaining type parameters from the fields, so that `Simulation{Kind}(...)`
+# is all a caller -- or another constructor -- ever has to write.
+function Simulation{Kind}(
+    pdb_file::Union{Nothing,String}, atoms::V, frame_range::Vector{Int}, frame::F,
+    frame_index::Int, trajectory::T, unitcell::Union{Nothing,UnitCell}, read_lock::L,
+) where {Kind<:AbstractSimulationType,V<:AbstractVector,F<:Frame,T<:Trajectory,L<:ReentrantLock}
+    return Simulation{Kind,eltype(V),V,F,T,L}(
+        pdb_file, atoms, frame_range, frame, frame_index, trajectory, unitcell, read_lock,
+    )
 end
 
 # Fixed unit cell of the simulation, from the `unitcell` keyword of the constructor
@@ -280,25 +324,70 @@ Simulation will iterate over all frames in the file. This is the default constru
 to be used.
 
 =#
-function Simulation(
+function Simulation{Kind}(
     pdb_file::String, trajectory_files::AbstractVector{<:AbstractString}; 
     frames=nothing, first=nothing, last=nothing, step=nothing, unitcell=nothing
-)
+) where {Kind<:AbstractSimulationType}
     atoms = PDBTools.read_pdb(pdb_file)
-    return Simulation(pdb_file, atoms, Trajectory(trajectory_files), frames, first, last, step, unitcell)
+    return Simulation{Kind}(pdb_file, atoms, Trajectory(trajectory_files), frames, first, last, step, unitcell)
 end
 
-function Simulation(
+function Simulation{Kind}(
     atoms::AbstractVector{AtomType}, trajectory_files::AbstractVector{<:AbstractString};
     frames=nothing, first=nothing, last=nothing, step=nothing, unitcell=nothing
-) where {AtomType}
-    return Simulation(nothing, atoms, Trajectory(trajectory_files), frames, first, last, step, unitcell)
+) where {Kind<:AbstractSimulationType,AtomType}
+    return Simulation{Kind}(nothing, atoms, Trajectory(trajectory_files), frames, first, last, step, unitcell)
 end
 
+Simulation{Kind}(pdb_file::String, trajectory_file::String, more_trajectory_files::String...; kargs...) where {Kind<:AbstractSimulationType} = 
+    Simulation{Kind}(pdb_file, [trajectory_file, more_trajectory_files...]; kargs...)
+Simulation{Kind}(atoms::AbstractVector, trajectory_file::String, more_trajectory_files::String...; kargs...) where {Kind<:AbstractSimulationType} = 
+    Simulation{Kind}(atoms, [trajectory_file, more_trajectory_files...]; kargs...)
+
+# From a source that is not a file name: coordinates held in memory, or a `Trajectory`
+# already built around any source. This is the path a simulation run in this session
+# takes to become a `Simulation`.
+function Simulation{Kind}(
+    atoms::AbstractVector, trajectory::Trajectory;
+    frames=nothing, first=nothing, last=nothing, step=nothing, unitcell=nothing,
+) where {Kind<:AbstractSimulationType}
+    return Simulation{Kind}(nothing, atoms, trajectory, frames, first, last, step, unitcell)
+end
+Simulation{Kind}(atoms::AbstractVector, source::PlainCoordinates; kargs...) where {Kind<:AbstractSimulationType} =
+    Simulation{Kind}(atoms, Trajectory(source); kargs...)
+Simulation(atoms::AbstractVector, trajectory::Trajectory; kargs...) =
+    Simulation{StandardSimulationType}(atoms, trajectory; kargs...)
+Simulation(atoms::AbstractVector, source::PlainCoordinates; kargs...) =
+    Simulation{StandardSimulationType}(atoms, source; kargs...)
+
+# A `Simulation` built from a topology and a trajectory file is a molecular-dynamics
+# trajectory unless the caller says otherwise, which is what every call wanted before
+# the kind existed and is what nearly every call wants now.
+Simulation(pdb_file::String, trajectory_files::AbstractVector{<:AbstractString}; kargs...) =
+    Simulation{StandardSimulationType}(pdb_file, trajectory_files; kargs...)
+Simulation(atoms::AbstractVector, trajectory_files::AbstractVector{<:AbstractString}; kargs...) =
+    Simulation{StandardSimulationType}(atoms, trajectory_files; kargs...)
 Simulation(pdb_file::String, trajectory_file::String, more_trajectory_files::String...; kargs...) = 
-    Simulation(pdb_file, [trajectory_file, more_trajectory_files...]; kargs...)
+    Simulation{StandardSimulationType}(pdb_file, [trajectory_file, more_trajectory_files...]; kargs...)
 Simulation(atoms::AbstractVector, trajectory_file::String, more_trajectory_files::String...; kargs...) = 
-    Simulation(atoms, [trajectory_file, more_trajectory_files...]; kargs...)
+    Simulation{StandardSimulationType}(atoms, [trajectory_file, more_trajectory_files...]; kargs...)
+
+"""
+    simulation_kind(simulation::Simulation)
+
+Returns the kind of a simulation: the first of its type parameters, which is
+[`StandardSimulationType`](@ref) for one built from a topology and a trajectory file.
+It is what makes an analysis dispatch on the sort of simulation it is given.
+
+## Example
+
+```julia-repl
+julia> simulation_kind(Simulation("system.pdb", "traj.dcd"))
+StandardSimulationType
+```
+
+"""
+simulation_kind(::Simulation{Kind}) where {Kind<:AbstractSimulationType} = Kind
 
 """
     frame_range(simulation::Simulation)
@@ -386,8 +475,8 @@ end
     uc_pdb = read_pdb(test_file("popc_membrane.pdb")).unitcell
     @test all(unitcell(frame) == uc_pdb for frame in sim)
     @test get_atoms(goto_frame!(sim, 3)).unitcell == uc_pdb
-    @test parse_show(sim; repl=Dict(r"(PDB file:).*" => s"\1", r"(Trajectory file:).*" => s"\1", r"PDBTools(Base)?\." => "")) ≈ """
-    Simulation 
+    @test parse_show(sim; repl=Dict("MolSimToolkit." => "", r"(PDB file:).*" => s"\1", r"(Trajectory file:).*" => s"\1", r"PDBTools(Base)?\." => "")) ≈ """
+    Simulation{StandardSimulationType}
     Atom type: Atom{Nothing}
     PDB file:
     Trajectory file:
@@ -583,7 +672,7 @@ julia> using MolSimToolkit, MolSimToolkit.Testing, LazyArtifacts, PDBTools
 julia> sim = Simulation(test_file("popc_membrane.pdb"), test_file("popc_membrane.dcd"));
 
 julia> goto_frame!(sim, 4)
-Simulation
+Simulation{StandardSimulationType}
     Atom type: Atom{Nothing}
     PDB file: /home/leandro/.julia/artifacts/86db7e8c748e1097601a090dcc7304f11dc08e7a/popc_membrane.pdb
     Trajectory file: /home/leandro/.julia/artifacts/86db7e8c748e1097601a090dcc7304f11dc08e7a/popc_membrane.dcd
@@ -697,7 +786,7 @@ end
         r"(Trajectory file:).*" => s"\1",
     )
     @test parse_show(sim; repl=repl) ≈ """
-    Simulation 
+    Simulation{StandardSimulationType}
     Atom type: Atom{Nothing}
     PDB file:
     Trajectory file:
@@ -745,7 +834,7 @@ end
     )
     sim = Simulation(pdb, dcd, dcd)
     @test parse_show(sim; repl=repl) ≈ """
-    Simulation 
+    Simulation{StandardSimulationType}
     Atom type: Atom{Nothing}
     PDB file:
     Trajectory files:

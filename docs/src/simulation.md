@@ -89,6 +89,61 @@ Simulation
 Trajectory
 ```
 
+### The kind of a simulation
+
+A `Simulation` carries, as its first type parameter, the kind of simulation it
+is. One built from a topology and a trajectory file is a
+`Simulation{StandardSimulationType}`, which is what every constructor above
+produces, and the kind can be read back with `simulation_kind`:
+
+```@example simulation_kind
+using MolSimToolkit, MolSimToolkit.Testing, LazyArtifacts
+sim = Simulation(test_file("popc_membrane.pdb"), test_file("popc_membrane.dcd"))
+simulation_kind(sim)
+```
+
+The kind exists so that an analysis can say what it is for. A method written as
+`f(sim::Simulation)` accepts any simulation, as before; one written as
+`f(sim::Simulation{StandardSimulationType})` accepts only a conventional
+trajectory, which is the right signature for anything that assumes a full
+atomic model, a unit cell, or solvent. Other kinds are added by subtyping
+`AbstractSimulationType` and passing the kind to the constructor as
+`Simulation{MyKind}(...)`.
+
+```@docs
+AbstractSimulationType
+StandardSimulationType
+simulation_kind
+```
+
+### Frames held in memory
+
+A `Simulation` does not have to be backed by a file. `Frame` and `Trajectory`
+are parametric on the source they read from: `Chemfiles.Trajectory` for a file
+on disk, and `PlainCoordinates` for coordinates already in memory. Everything
+above the source -- the frame range, the iteration, the analyses -- is written
+against a small internal interface and does not know which it has.
+
+This is what lets a simulation produced in this session be analysed with the
+same functions as one read from disk:
+
+```julia
+using MolSimToolkit, StaticArrays
+
+frames = [[SVector(0.0, 0.0, Float64(i)), SVector(1.0, 0.0, 0.0)] for i in 1:10]
+sim = Simulation(atoms, PlainCoordinates(frames))
+```
+
+`PlainCoordinates` is non-periodic unless a cell is given, which is the usual
+case for the coarse-grained models this is for; pass `unitcell=` to say
+otherwise. A run of a structure-based model goes through this path: its `simulate!`
+returns a `Simulation` whose frames are the configurations it sampled, held as
+`PlainCoordinates` inside the trajectory that carries the model with them.
+
+```@docs
+PlainCoordinates
+```
+
 ### Multiple trajectory files
 
 A simulation split into several trajectory files (for example, sequential runs of the

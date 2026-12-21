@@ -50,7 +50,7 @@ julia> import PDBTools
 julia> using MolSimToolkit, MolSimToolkit.Resampling
 
 julia> simulation = Simulation("$testdir/Testing_reweighting.pdb", "/$testdir/Testing_reweighting_10_frames_trajectory.xtc")
-Simulation 
+Simulation{StandardSimulationType}
     Atom type: Atom
     PDB file: /home/lucasv/.julia/dev/MolSimToolkit/src/Reweighting/test/Testing_reweighting.pdb
     Trajectory file: /home/lucasv/.julia/dev/MolSimToolkit/src/Resampling/test/Testing_reweighting_10_frames_trajectory.xtc
