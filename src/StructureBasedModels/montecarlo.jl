@@ -21,7 +21,7 @@ structure-based model literature (T ≈ 100-130) are recovered.
 const boltzmann_constant = 0.0083144626
 
 """
-    SBMSimulation(top::StructureBasedModel, x0::AbstractVector; temperature=120.0, kargs...)
+    SBMSimulation(top::StructureBasedModel, x0::AbstractVector; title="", temperature=120.0, kargs...)
 
 A Monte-Carlo simulation of the structure-based model `top`, starting from the
 configuration `x0` (a vector of 3D positions, in Å). Run it with
@@ -29,6 +29,11 @@ configuration `x0` (a vector of 3D positions, in Å). Run it with
 
 ## Keyword arguments
 
+- `title`: a label for what this simulation is of (default: `""`). It is
+  carried into the [`SBMTrajectory`](@ref) that [`simulate!`](@ref) returns,
+  and is what names the files written from it, so a campaign of several
+  conditions needs no parallel array of labels to keep them apart. Give it the
+  condition: `"urea4"`, `"tmao2"`.
 - `temperature`: temperature, in the reduced units of the model (K with
   energies in kJ/mol). Default: `120.0`.
 - `cosolvent`: an [`SBMCosolvent`](@ref) model to add the osmolyte transfer free
@@ -74,6 +79,7 @@ julia> traj = simulate!(sim; nsweeps=10^4)
 
 """
 mutable struct SBMSimulation{C,R<:Random.AbstractRNG}
+    const title::String
     const top::StructureBasedModel
     const index::SBMIndex
     const x::Vector{SVector{3,Float64}}
@@ -98,6 +104,7 @@ end
 
 function SBMSimulation(
     top::StructureBasedModel, x0::AbstractVector;
+    title::AbstractString="",
     temperature::Real=120.0,
     cosolvent=nothing,
     cutoff::Real=Inf,
@@ -119,7 +126,7 @@ function SBMSimulation(
     x = [SVector{3,Float64}(p) for p in x0]
     cosol = isnothing(cosolvent) ? nothing : _init_cosolvent(cosolvent, top, x, cutoff)
     sim = SBMSimulation(
-        top, index, x, 0.0, Float64(temperature),
+        String(title), top, index, x, 0.0, Float64(temperature),
         1 / (boltzmann_constant * temperature), Float64(cutoff), cosol,
         Float64(displacement), Float64(rotation), p, Int(max_crankshaft), rng,
         zeros(Int, 3), zeros(Int, 3),
@@ -425,46 +432,6 @@ function sweep!(sim::SBMSimulation, nsweeps::Integer=1)
     return sim
 end
 
-"""
-    SBMTrajectory
-
-Result of a Monte-Carlo simulation of a structure-based model, as produced by
-[`simulate!`](@ref), with the fields:
-
-- `temperature`: the temperature at which the trajectory was produced.
-- `sweep`: the sweep at which each sample was taken.
-- `energy`, `contacts`, `gyration`: the total energy (kJ/mol), the fraction of
-  native contacts and the radius of gyration (Å) of each sample.
-- `positions`: the saved configurations, empty unless `save_positions=true`.
-
-"""
-struct SBMTrajectory
-    temperature::Float64
-    sweep::Vector{Int}
-    energy::Vector{Float64}
-    contacts::Vector{Float64}
-    gyration::Vector{Float64}
-    positions::Vector{Vector{SVector{3,Float64}}}
-end
-
-SBMTrajectory(temperature::Real) = SBMTrajectory(
-    Float64(temperature), Int[], Float64[], Float64[], Float64[], Vector{SVector{3,Float64}}[],
-)
-
-Base.length(traj::SBMTrajectory) = length(traj.sweep)
-
-function Base.show(io::IO, ::MIME"text/plain", traj::SBMTrajectory)
-    print(io, chomp("""
-    SBMTrajectory with $(length(traj)) samples at T = $(traj.temperature)
-        energy: mean = $(_m(traj.energy)) kJ/mol
-        fraction of native contacts: mean = $(_m(traj.contacts))
-        radius of gyration: mean = $(_m(traj.gyration)) Å
-        saved configurations: $(length(traj.positions))
-    """))
-end
-
-_m(v) = isempty(v) ? NaN : sum(v) / length(v)
-
 # Reset of the acceptance statistics, after equilibration
 function _reset_statistics!(sim::SBMSimulation)
     fill!(sim.nattempts, 0)
@@ -472,45 +439,57 @@ function _reset_statistics!(sim::SBMSimulation)
     return sim
 end
 
-function _sample!(traj::SBMTrajectory, sim, isweep::Integer, save_positions::Bool)
-    push!(traj.sweep, isweep)
-    push!(traj.energy, sim.energy)
-    push!(traj.contacts, fraction_of_native_contacts(sim.top, sim.x))
-    push!(traj.gyration, radius_of_gyration(sim.x))
-    save_positions && push!(traj.positions, copy(sim.x))
-    return traj
-end
-
 """
     simulate!(sim::SBMSimulation;
-        nsweeps=10^4, nequil=0, nsample=10, save_positions=false,
+        nsweeps=10^4, nequil=0, save_positions=10, trajectory_file=nothing,
         adapt=nequil > 0, target_acceptance=0.4, show_progress=false,
     )
 
-Runs `nsweeps` Monte-Carlo sweeps of `sim`, sampling the energy, the fraction of
-native contacts and the radius of gyration every `nsample` sweeps, and returns
-an [`SBMTrajectory`](@ref).
+Runs `nsweeps` Monte-Carlo sweeps of `sim`, saving a configuration every
+`save_positions` sweeps, and returns a [`Simulation`](@ref) of kind
+[`SBMSimulationType`](@ref) whose frames are those configurations.
 
 The first `nequil` sweeps are discarded as equilibration. If `adapt` is `true`,
 the maximum displacement and rotation of the moves are adjusted during the
 equilibration to approach `target_acceptance`; no adaptation is done after it,
 so that the production run satisfies detailed balance.
 
-Set `save_positions=true` to also store the sampled configurations.
+What was sampled is in the frames, and nothing else is stored: the energy, the
+fraction of native contacts, the radius of gyration and the accessible areas
+are recovered from them with [`total_energy`](@ref),
+[`fraction_of_native_contacts`](@ref), [`radius_of_gyration`](@ref) and
+`sasa_particles`.
+
+Pass `trajectory_file` a file name to write the frames to disk as they are
+sampled, in the format its extension names (`.dcd`, `.xtc`, `.pdb`, ...). The
+run still returns them in memory; the file is how they outlive the session, and
+because it is written as the run goes, a run that is killed leaves behind every
+frame it had reached. The condition of the run goes in a companion file, so
+that `Simulation(top, file)` reads it back as the same kind of run. See
+[`save_trajectory`](@ref MolSimToolkit.save_trajectory) to write one out afterwards instead.
+
+!!! note "`save_positions` is what a run costs in memory"
+    A frame of an `N`-bead model costs `24N` bytes, so `nsweeps/save_positions` frames
+    of a 100-bead model at `save_positions=200` over `10⁶` sweeps come to 12 MB per
+    run -- fine for one ladder, 1.4 GB for a campaign of five conditions on 24
+    rungs. Set `save_positions` to what the analysis needs: samples closer together
+    than the correlation time of the slowest observable add memory and no
+    information.
 
 """
 function simulate!(
     sim::SBMSimulation;
     nsweeps::Integer=10^4,
     nequil::Integer=0,
-    nsample::Integer=10,
-    save_positions::Bool=false,
+    save_positions::Integer=10,
+    trajectory_file::Union{Nothing,AbstractString}=nothing,
     adapt::Bool=nequil > 0,
     target_acceptance::Real=0.4,
     show_progress::Bool=false,
 )
-    nsample >= 1 || throw(ArgumentError("nsample must be at least 1, got $nsample"))
-    traj = SBMTrajectory(sim.temperature)
+    _check_sampling(nsweeps, save_positions)
+    samples = SBMSamples()
+    writer = _open_writer(trajectory_file, sim.top)
     progress = Progress(nequil + nsweeps; enabled=show_progress, desc="Running SBM MC: ")
     # equilibration, with optional adaptation of the move sizes
     nadapt = max(1, nequil ÷ 20)
@@ -524,12 +503,35 @@ function simulate!(
     fill!(sim.nattempts, 0)
     fill!(sim.naccepted, 0)
     # production
-    for isweep in 1:nsweeps
-        sweep!(sim)
-        isweep % nsample == 0 && _sample!(traj, sim, isweep, save_positions)
-        next!(progress)
+    try
+        for isweep in 1:nsweeps
+            sweep!(sim)
+            if isweep % save_positions == 0
+                _sample!(samples, sim, isweep)
+                _write_sample!(writer, sim.x)
+            end
+            next!(progress)
+        end
+    finally
+        _close_writer(writer)
     end
-    return traj
+    simulation = MolSimToolkit.Simulation{SBMSimulationType}(SBMTrajectory(sim, samples))
+    isnothing(trajectory_file) || MolSimToolkit._save_trajectory_metadata(simulation, trajectory_file)
+    return simulation
+end
+
+#
+# A run must take at least one sample: a `Simulation` is its frames, and there
+# is no such thing as one with none.
+#
+function _check_sampling(nsweeps::Integer, save_positions::Integer)
+    save_positions >= 1 || throw(ArgumentError("save_positions must be at least 1, got $save_positions"))
+    save_positions <= nsweeps || throw(ArgumentError("""\n
+        Sampling every $save_positions sweeps over $nsweeps would take no sample at all,
+        and a simulation of no frames is nothing to return. Lower `save_positions`.
+
+    """))
+    return nothing
 end
 
 #
@@ -589,23 +591,27 @@ end
 
     # Low temperature: the native state is kept; high temperature: it unfolds
     cold = SBMSimulation(top, x0; temperature=50.0, seed=1)
-    traj_cold = simulate!(cold; nsweeps=300, nequil=100, nsample=10)
+    traj_cold = simulate!(cold; nsweeps=300, nequil=100, save_positions=10)
     hot = SBMSimulation(top, x0; temperature=400.0, seed=1)
-    traj_hot = simulate!(hot; nsweeps=300, nequil=100, nsample=10)
+    traj_hot = simulate!(hot; nsweeps=300, nequil=100, save_positions=10)
     @test length(traj_cold) == 30
-    @test sum(traj_cold.contacts) / length(traj_cold) > 0.8
-    @test sum(traj_hot.contacts) / length(traj_hot) < sum(traj_cold.contacts) / length(traj_cold)
-    @test sum(traj_hot.gyration) / length(traj_hot) > sum(traj_cold.gyration) / length(traj_cold)
-    @test occursin("SBMTrajectory with 30 samples", repr(MIME"text/plain"(), traj_cold))
+    qcold = sum(fraction_of_native_contacts(traj_cold)) / length(traj_cold)
+    qhot = sum(fraction_of_native_contacts(traj_hot)) / length(traj_hot)
+    @test qcold > 0.8
+    @test qhot < qcold
+    @test sum(radius_of_gyration(traj_hot)) / length(traj_hot) >
+          sum(radius_of_gyration(traj_cold)) / length(traj_cold)
+    @test occursin("SBMTrajectory with 30 frames",
+        repr(MIME"text/plain"(), sbm_trajectory(traj_cold)))
 
     # Saving positions
     s = SBMSimulation(top, x0; temperature=120.0, seed=7)
-    traj = simulate!(s; nsweeps=20, nsample=10, save_positions=true)
-    @test length(traj.positions) == 2
-    @test length(first(traj.positions)) == natoms(top)
+    traj = simulate!(s; nsweeps=20, save_positions=10)
+    @test length(traj) == 2
+    @test length(positions(first_frame!(traj))) == natoms(top)
 
     # Adaptation changes the move sizes but is confined to the equilibration
     s = SBMSimulation(top, x0; temperature=120.0, seed=3, displacement=5.0)
-    simulate!(s; nsweeps=10, nequil=200, nsample=10)
+    simulate!(s; nsweeps=10, nequil=200, save_positions=10)
     @test s.displacement < 5.0
 end

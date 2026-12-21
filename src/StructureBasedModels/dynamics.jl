@@ -21,6 +21,9 @@ configuration `x0` (a vector of 3D positions, in Å).
 
 ## Keyword arguments
 
+- `title`: a label for what this simulation is of, carried into the
+  [`SBMTrajectory`](@ref) the run produces (default: `""`). See
+  [`SBMSimulation`](@ref).
 - `temperature`: in the reduced units of the model (default: `120.0`).
 - `cosolvent`: an [`SBMCosolvent`](@ref), or `nothing` (the default).
 - `dt`: time step (default: `0.005`, i.e. 0.5 fs).
@@ -38,11 +41,12 @@ in [`SBMReplicaExchange`](@ref).
 ```julia-repl
 julia> dyn = SBMDynamics(top, x; temperature=165.0, seed=1);
 
-julia> traj = simulate!(dyn; nsteps=10^6, nequil=10^5, nsample=1000);
+julia> traj = simulate!(dyn; nsteps=10^6, nequil=10^5, save_positions=1000);
 ```
 
 """
 mutable struct SBMDynamics{C,R<:Random.AbstractRNG}
+    const title::String
     const top::StructureBasedModel
     const index::SBMIndex
     const x::Vector{SVector{3,Float64}}
@@ -62,6 +66,7 @@ end
 
 function SBMDynamics(
     top::StructureBasedModel, x0::AbstractVector;
+    title::AbstractString="",
     temperature::Real=120.0,
     cosolvent=nothing,
     dt::Real=0.005,
@@ -88,7 +93,7 @@ function SBMDynamics(
     f = [zero(SVector{3,Float64}) for _ in 1:n]
     state = isnothing(cosolvent) ? nothing : _init_cosolvent(cosolvent, top, x, cutoff)
     dyn = SBMDynamics(
-        top, index, x, v, f, mass, 0.0, Float64(temperature),
+        String(title), top, index, x, v, f, mass, 0.0, Float64(temperature),
         1 / (boltzmann_constant * temperature), Float64(cutoff), state,
         Float64(dt), Float64(γ), rng, 0,
     )
@@ -99,7 +104,7 @@ end
 
 function Base.show(io::IO, ::MIME"text/plain", dyn::SBMDynamics)
     print(io, chomp("""
-    SBMDynamics of $(natoms(dyn.top)) beads
+    SBMDynamics$(isempty(dyn.title) ? "" : " \"" * dyn.title * "\"") of $(natoms(dyn.top)) beads
         temperature: $(dyn.temperature)
         time step: $(dyn.dt), friction: $(dyn.γ)
         steps: $(dyn.nsteps)
@@ -235,35 +240,50 @@ function _cosolvent_total(dyn::SBMDynamics{SBMCosolventState})
 end
 
 """
-    simulate!(dyn::SBMDynamics; nsteps=10^6, nequil=0, nsample=1000,
-              save_positions=false, show_progress=false)
+    simulate!(dyn::SBMDynamics; nsteps=10^6, nequil=0, save_positions=1000,
+              trajectory_file=nothing, show_progress=false)
 
 Runs `nsteps` steps of Langevin dynamics, after `nequil` equilibration steps,
-sampling the energy, the fraction of native contacts and the radius of gyration
-every `nsample` steps. Returns an [`SBMTrajectory`](@ref).
+saving a configuration every `save_positions` steps. Returns a [`Simulation`](@ref) of
+kind [`SBMSimulationType`](@ref) whose frames are those configurations, from
+which [`total_energy`](@ref), [`fraction_of_native_contacts`](@ref),
+[`radius_of_gyration`](@ref) and `sasa_particles` recover the observables.
+
+`trajectory_file` writes the frames to disk as they are sampled, as in the
+Monte-Carlo [`simulate!`](@ref).
 
 """
 function simulate!(
     dyn::SBMDynamics;
     nsteps::Integer=10^6,
     nequil::Integer=0,
-    nsample::Integer=1000,
-    save_positions::Bool=false,
+    save_positions::Integer=1000,
+    trajectory_file::Union{Nothing,AbstractString}=nothing,
     show_progress::Bool=false,
 )
-    nsample >= 1 || throw(ArgumentError("nsample must be at least 1, got $nsample"))
-    traj = SBMTrajectory(dyn.temperature)
+    _check_sampling(nsteps, save_positions)
+    samples = SBMSamples()
+    writer = _open_writer(trajectory_file, dyn.top)
     progress = Progress(nequil + nsteps; enabled=show_progress, desc="Running SBM MD: ")
     for _ in 1:nequil
         step!(dyn)
         next!(progress)
     end
-    for istep in 1:nsteps
-        step!(dyn)
-        istep % nsample == 0 && _sample!(traj, dyn, istep, save_positions)
-        next!(progress)
+    try
+        for istep in 1:nsteps
+            step!(dyn)
+            if istep % save_positions == 0
+                _sample!(samples, dyn, istep)
+                _write_sample!(writer, dyn.x)
+            end
+            next!(progress)
+        end
+    finally
+        _close_writer(writer)
     end
-    return traj
+    simulation = MolSimToolkit.Simulation{SBMSimulationType}(SBMTrajectory(dyn, samples))
+    isnothing(trajectory_file) || MolSimToolkit._save_trajectory_metadata(simulation, trajectory_file)
+    return simulation
 end
 
 # Replica-exchange hooks: the configurations are swapped by `_exchange!`, which
@@ -331,29 +351,31 @@ _reset_statistics!(dyn::SBMDynamics) = dyn
     step!(md, 20000)
     Qmd = [(step!(md, 50); fraction_of_native_contacts(top, md.x)) for _ in 1:1000]
     mc = SBMSimulation(top, x; temperature=130.0, seed=6)
-    simulate!(mc; nsweeps=200, nequil=2000, nsample=200)
+    simulate!(mc; nsweeps=200, nequil=2000, save_positions=200)
     Qmc = [(sweep!(mc, 5); fraction_of_native_contacts(top, mc.x)) for _ in 1:1000]
     @test mean(Qmd) ≈ mean(Qmc) atol = 0.03
 
     # the dynamics can be used as the sampler of a replica exchange
     remd = SBMReplicaExchange(top, x, temperature_ladder(140.0, 170.0, 4);
         sampler=SBMDynamics, nexchange=200, parallel=false, seed=7, dt=0.005)
-    trajs = simulate!(remd; nsweeps=20000, nequil=2000, nsample=1000)
+    trajs = simulate!(remd; nsweeps=20000, nequil=2000, save_positions=1000)
     @test length(trajs) == 4
-    @test all(t -> length(t) > 0, trajs)
+    @test all(t -> length(t) == 20, trajs)
     @test sum(remd.naccepted) > 0
     @test propagate!(remd.replicas[1], 10) === remd.replicas[1]
 
-    # the driver: equilibration first, then one sample every `nsample` steps
+    # the driver: equilibration first, then one sample every `save_positions` steps
     using MolSimToolkit.StructureBasedModels: acceptance_ratio
     sd = SBMDynamics(top, x; temperature=150.0, dt=0.005, seed=8)
-    traj = simulate!(sd; nsteps=2000, nequil=500, nsample=100, save_positions=true)
+    traj = simulate!(sd; nsteps=2000, nequil=500, save_positions=100)
+    @test traj isa Simulation{SBMSimulationType}
     @test length(traj) == 20
-    @test length(traj.positions) == 20
-    @test traj.temperature == 150.0
+    @test temperature(traj) == 150.0
+    @test sbm_trajectory(traj).sweep == collect(100:100:2000)
     @test sd.nsteps == 2500
-    @test all(isfinite, traj.energy)
-    @test_throws ArgumentError simulate!(sd; nsteps=10, nsample=0)
+    @test all(isfinite, total_energy(traj))
+    @test_throws ArgumentError simulate!(sd; nsteps=10, save_positions=0)
+    @test_throws ArgumentError simulate!(sd; nsteps=10, save_positions=50)
     # the dynamics accepts every step, which is what replica exchange reads
     @test acceptance_ratio(sd) == 1.0
     @test occursin("SBMDynamics of $(length(x)) beads", sprint(show, MIME"text/plain"(), sd))

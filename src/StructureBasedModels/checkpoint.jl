@@ -397,9 +397,9 @@ end
     temperatures = temperature_ladder(140, 170, 4)
     mkremd() = SBMReplicaExchange(top, x0, temperatures; nexchange=5, parallel=false, seed=11)
     ref = mkremd()
-    simulate!(ref; nsweeps=200, nequil=100, nsample=50)
+    simulate!(ref; nsweeps=200, nequil=100, save_positions=50)
     run = mkremd()
-    simulate!(run; nsweeps=200, nequil=100, nsample=50)
+    simulate!(run; nsweeps=200, nequil=100, save_positions=50)
     rfile = joinpath(dir, "remd.ckp")
     write_checkpoint(rfile, run; sweep=200, parity=1)
 
@@ -462,12 +462,12 @@ end
     # --- two is the same as the run done in one go
     sfile = joinpath(dir, "sim.ckp")
     full = mkremd()
-    tfull = simulate!(full; nsweeps=400, nequil=100, nsample=50)
+    tfull = simulate!(full; nsweeps=400, nequil=100, save_positions=50)
     first_half = mkremd()
-    simulate!(first_half; nsweeps=200, nequil=100, nsample=50,
+    simulate!(first_half; nsweeps=200, nequil=100, save_positions=50,
         checkpoint=sfile, checkpoint_every=50)
     second_half = mkremd()
-    thalf = simulate!(second_half; nsweeps=400, nequil=100, nsample=50,
+    thalf = simulate!(second_half; nsweeps=400, nequil=100, save_positions=50,
         checkpoint=sfile, restart=true)
     for (a, b) in zip(second_half.replicas, full.replicas)
         @test a.x == b.x
@@ -477,19 +477,19 @@ end
     # the restarted run holds only what it sampled itself: sweeps 250 to 400
     @test length(first(thalf)) == 4
     @test length(first(tfull)) == 8
-    @test first(thalf).sweep == [250, 300, 350, 400]
-    # restarting a run that already reached nsweeps does nothing
+    @test sbm_trajectory(first(thalf)).sweep == [250, 300, 350, 400]
+    # restarting a run that already reached nsweeps has nothing left to sample
     done = mkremd()
-    @test all(t -> length(t) == 0, simulate!(done; nsweeps=400, nequil=100, checkpoint=sfile, restart=true))
+    @test_throws ArgumentError simulate!(done; nsweeps=400, nequil=100, checkpoint=sfile, restart=true)
     # restarting from a file that is not there yet starts from the beginning
     fresh = mkremd()
-    simulate!(fresh; nsweeps=400, nequil=100, nsample=50,
+    simulate!(fresh; nsweeps=400, nequil=100, save_positions=50,
         checkpoint=joinpath(dir, "absent.ckp"), restart=true)
     for (a, b) in zip(fresh.replicas, full.replicas)
         @test a.x == b.x
     end
-    @test_throws ArgumentError simulate!(mkremd(); nsweeps=10, restart=true)
-    @test_throws ArgumentError simulate!(mkremd(); nsweeps=10, checkpoint=sfile, checkpoint_every=-1)
+    @test_throws ArgumentError simulate!(mkremd(); nsweeps=10, save_positions=10, restart=true)
+    @test_throws ArgumentError simulate!(mkremd(); nsweeps=10, save_positions=10, checkpoint=sfile, checkpoint_every=-1)
 
     # --- mismatches are caught instead of corrupting the run
     @test_throws ArgumentError read_checkpoint!(SBMDynamics(top, x0), file)

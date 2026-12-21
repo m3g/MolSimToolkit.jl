@@ -17,6 +17,8 @@ module StructureBasedModels
 import ..MolSimToolkit
 import PDBTools
 import CellListMap
+import Chemfiles
+import TOML
 import Random
 
 using StaticArrays: SVector, SMatrix, @SMatrix
@@ -46,10 +48,13 @@ include("./native_contacts.jl")
 include("./energy.jl")
 include("./montecarlo.jl")
 include("./accessibility.jl")
+include("./trajectory.jl")
 include("./forces.jl")
 include("./dynamics.jl")
 include("./replica_exchange.jl")
 include("./checkpoint.jl")
 include("./gpu.jl")
+include("./analysis.jl")
+include("./save.jl")
 
 end # module StructureBasedModels

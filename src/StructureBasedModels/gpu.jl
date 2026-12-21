@@ -166,11 +166,15 @@ function resync! end
 
 Runs a whole campaign: several replica-exchange simulations of one
 [`StructureBasedModel`](@ref), typically one ladder per cosolvent condition.
-Returns a vector of vectors of [`SBMTrajectory`](@ref), one inner vector per
-ladder, in the order of `remds`.
+Returns a vector of vectors of [`Simulation`](@ref), one inner vector per
+ladder, in the order of `remds`, exactly as the single-ladder [`simulate!`](@ref)
+returns one vector.
 
 Every keyword argument of the single-ladder [`simulate!`](@ref) is accepted and
-applies to all of them.
+applies to all of them. `trajectory_file` is one name for the whole campaign:
+the title of each ladder and the index of each rung are added to it, so
+`"scan.dcd"` writes `scan_urea4_01.dcd` and the rest, and one name settles where
+a campaign of any size goes.
 
 ## `gpu=true`
 
@@ -223,7 +227,7 @@ remds = [
     for c in 0.0:0.5:8.0
 ]
 
-trajectories = simulate!(remds; gpu=true, nsweeps=10^6, nequil=10^5, nsample=200)
+trajectories = simulate!(remds; gpu=true, nsweeps=10^6, nequil=10^5, save_positions=200)
 ```
 
 """
@@ -235,21 +239,28 @@ function simulate!(
     threads_per_block::Integer=32,
     resync_every::Integer=1,
     memory_fraction::Real=0.5,
+    trajectory_file::Union{Nothing,AbstractString}=nothing,
     kargs...
 )
     isempty(remds) && throw(ArgumentError("Got an empty vector of replica-exchange objects."))
+    # one stem per ladder, tagged with its title, so that the ladders of a
+    # campaign do not write over one another
+    stems = isnothing(trajectory_file) ? fill(nothing, length(remds)) :
+        [_tagged_file(trajectory_file, _ladder_tag(remd, i)) for (i, remd) in enumerate(remds)]
     if !gpu
-        return [simulate!(remd; kargs...) for remd in remds]
+        return [simulate!(remd; trajectory_file=stem, kargs...) for (remd, stem) in zip(remds, stems)]
     end
     _gpu_require()
     plan = _gpu_plan(remds; precision, threads_per_block, memory_fraction)
     verbose && show(stdout, MIME"text/plain"(), plan)
-    trajectories = Vector{Vector{SBMTrajectory}}(undef, length(remds))
+    trajectories = Vector{Vector{MolSimToolkit.Simulation{SBMReplicaExchangeType}}}(undef, length(remds))
     for first_ladder in 1:plan.ladders_per_batch:length(remds)
         last_ladder = min(first_ladder + plan.ladders_per_batch - 1, length(remds))
         group = @view remds[first_ladder:last_ladder]
         batch = sbm_gpu_batch(group; precision, threads_per_block)
-        trajectories[first_ladder:last_ladder] = simulate!(batch; resync_every, kargs...)
+        trajectories[first_ladder:last_ladder] = simulate!(
+            batch; resync_every, trajectory_files=stems[first_ladder:last_ladder], kargs...
+        )
     end
     return trajectories
 end
@@ -287,7 +298,7 @@ end
             nexchange=10, parallel=false, seed=s)
         for s in 1:2
     ]
-    trajs = simulate!(remds; gpu=false, nsweeps=200, nequil=100, nsample=50)
+    trajs = simulate!(remds; gpu=false, nsweeps=200, nequil=100, save_positions=50)
     @test length(trajs) == 2
     @test all(t -> length(t) == 2, trajs)
 

@@ -65,8 +65,8 @@ energy_components(top, x)
 ```
 
 ```@docs
-fraction_of_native_contacts
-radius_of_gyration
+fraction_of_native_contacts(::StructureBasedModel, ::AbstractVector)
+radius_of_gyration(::AbstractVector)
 ```
 
 The energy of a configuration, and its decomposition into the bonded, contact
@@ -120,8 +120,12 @@ enumeration — see [Running on a GPU](@ref).
 SBMSimulation
 simulate!(::SBMSimulation)
 acceptance_ratio
-SBMTrajectory
 ```
+
+`simulate!` returns a [`Simulation`](@ref): the same object the rest of the
+package reads a trajectory from, with the sampled configurations as its frames.
+What was computed from them is not stored -- see
+[Reading a run](@ref sbm_reading) below.
 
 ```@example sbm
 sim = SBMSimulation(top, x; temperature=150.0, seed=1)
@@ -144,7 +148,7 @@ simulate!(::AbstractVector{<:SBMReplicaExchange})
 ```@example sbm
 remd = SBMReplicaExchange(top, x, 150, 230, 6; seed=1)
 trajectories = simulate!(remd; nsweeps=2000, nequil=500)
-[ (t.temperature, sum(t.contacts)/length(t.contacts)) for t in trajectories ]
+[ (temperature(t), mean(fraction_of_native_contacts(t))) for t in trajectories ]
 ```
 
 The replicas run in parallel if Julia is started with several threads. Pass
@@ -155,8 +159,8 @@ continuous trajectory at its own fixed temperature.
 ```@example sbm
 remd = SBMReplicaExchange(top, x, 150, 230, 4;
     sampler=SBMDynamics, nexchange=200, seed=1)
-trajectories = simulate!(remd; nsweeps=20000, nequil=2000, nsample=1000)
-[ (t.temperature, sum(t.contacts)/length(t.contacts)) for t in trajectories ]
+trajectories = simulate!(remd; nsweeps=20000, nequil=2000, save_positions=1000)
+[ (temperature(t), mean(fraction_of_native_contacts(t))) for t in trajectories ]
 ```
 
 ### Did the ladder mix?
@@ -271,11 +275,12 @@ using MolSimToolkit, CUDA
 remds = [SBMReplicaExchange(top, x0, ladder; nexchange=10, cosolvent=c)
          for c in conditions]
 batch = sbm_gpu_batch(remds)
-trajs = simulate!(batch; nsweeps=10^6, nequil=10^5, nsample=200)
+trajs = simulate!(batch; nsweeps=10^6, nequil=10^5, save_positions=200)
 ```
 
 `trajs[i][k]` is the trajectory of replica `k` of condition `i`, an ordinary
-[`SBMTrajectory`](@ref). On return the final state of every replica has been
+[`Simulation`](@ref) of kind [`SBMReplicaExchangeType`](@ref), read exactly as
+one produced on the CPU. On return the final state of every replica has been
 written back into the `SBMSimulation` objects of `remds`, so
 [`write_checkpoint`](@ref MolSimToolkit.StructureBasedModels.write_checkpoint) and every analysis function work unchanged.
 
@@ -567,23 +572,78 @@ Stage one. One generous window, shared by every condition, short run, all of it
 batched:
 
 ```julia
-using MolSimToolkit, CUDA, Statistics
+using MolSimToolkit, CUDA, PDBTools, StaticArrays, Statistics
 
 atoms = read_pdb("native.pdb", "protein")
 top   = StructureBasedModel(atoms; warn_chain_breaks=false)
 x0    = [SVector{3,Float64}(position(at)) for at in atoms if PDBTools.name(at) == "CA"]
+ramp  = range(90.0, 220.0, 24)
 
-conditions = [("none", nothing), ("urea", SBMCosolvent("urea", 2.0)),
-              ("urea4", SBMCosolvent("urea", 4.0)), ("tmao", SBMCosolvent("tmao", 2.0)),
-              ("tmao4", SBMCosolvent("tmao", 4.0))]
-
-scan = [SBMReplicaExchange(top, x0, 90.0, 180.0, 24; cosolvent=c) for (_, c) in conditions]
-trajs = simulate!(scan; gpu=true, nsweeps=200_000, nequil=20_000, nsample=200)
+scan = [
+    SBMReplicaExchange(top, x0, ramp; title="none"),
+    SBMReplicaExchange(top, x0, ramp; title="urea2", cosolvent=SBMCosolvent("urea" => 2.0)),
+    SBMReplicaExchange(top, x0, ramp; title="urea4", cosolvent=SBMCosolvent("urea" => 4.0)),
+    SBMReplicaExchange(top, x0, ramp; title="tmao2", cosolvent=SBMCosolvent("tmao" => 2.0)),
+    SBMReplicaExchange(top, x0, ramp; title="tmao4", cosolvent=SBMCosolvent("tmao" => 4.0)),
+]
+trajs = simulate!(scan; gpu=true, nsweeps=200_000, nequil=20_000, save_positions=200)
 ```
+
+Write the conditions out, one per line, rather than generating them from a list
+of tuples. A campaign is a handful of lines either way, and spelled out like
+this each line says what it runs, which is what a reader of the script -- or of
+the directory it produced, six months later -- needs from it.
 
 A first guess at the window costs nothing and is worth making: for a Cα model
 with uniform contact strength, ``T_f`` tracks the number of native contacts per
-residue closely enough to place a 90 K scan around it.
+residue closely enough to place a wide scan around it.
+
+The window has to bracket the transition of *every* condition, not of the
+average one, and it is the top end that is easy to get wrong: a protecting
+osmolyte pushes ``T_f`` up, and 4 M does it twice as far as 2 M. For 1MJC a
+90--180 K scan brackets four of the five conditions above and misses TMAO at
+4 M, whose ladder is still 78 % folded at its hot end; 90--220 K brackets all
+five. `folding_temperature` below says so rather than extrapolating, which is
+what the check in it is for -- a stage-one scan that silently returns a
+``T_f`` off the end of its own ladder would put every stage-two window in the
+wrong place.
+
+!!! note "Give every simulation a `title`"
+    `title` is carried into every [`SBMTrajectory`](@ref) the run returns, and
+    it is what names the files: with `trajectory_file="scan.dcd"` the campaign
+    above writes `scan_urea2_01.dcd` and the rest. Without a title the results
+    are told apart only by their position in `trajs`, which means a second
+    array of labels kept in the same order by hand -- the thing that goes wrong
+    first when a condition is added or dropped. With it, `trajs` is
+    self-describing:
+
+    ```julia-repl
+    julia> trajs[2][1]
+    Simulation{SBMReplicaExchangeType}
+        Atom type: Atom{Nothing}
+        PDB file: -
+        Trajectory file: <in memory>
+        Total number of frames: 1000
+        ⋮
+        SBM run "urea2" at T = 90.0, cosolvent: urea at 2.0 M
+
+    julia> title(trajs[2][1])
+    "urea2"
+    ```
+
+    It is a keyword of [`SBMSimulation`](@ref), [`SBMDynamics`](@ref) and
+    [`SBMReplicaExchange`](@ref) alike; a ladder passes its own down to every
+    replica, so the rungs are told apart by temperature and the ladders by
+    title.
+
+!!! note "`range` is a linear ladder"
+    Passing a vector of temperatures sets the ladder exactly as given, so
+    `range` spaces the rungs linearly. The `tmin, tmax, nreplicas` form spaces
+    them geometrically instead, which is the usual choice because it makes the
+    exchange acceptance roughly uniform along the ladder. Over a window as
+    narrow as a transition the two barely differ; over a wide scan like this
+    one the geometric ladder puts more rungs at the cold end, where the
+    acceptance is worst.
 
 Stage two. Read the midpoint of each condition from its own scan, then give each
 condition a window centred on it. ``T_f`` is where ``\langle Q \rangle`` crosses
@@ -591,18 +651,36 @@ one half:
 
 ```julia
 function folding_temperature(remd, trajs)
-    T = [s.temperature for s in remd.simulations]
-    q = [mean(t.q[(end ÷ 2):end]) for t in trajs]      # discard the first half
+    T = remd.temperatures
+    q = [mean(fraction_of_native_contacts(t)[(end ÷ 2):end]) for t in trajs]  # drop the first half
     k = findlast(>(0.5), q)
     (k === nothing || k == length(q)) && error("the transition is outside the window")
     T[k] + (q[k] - 0.5) / (q[k] - q[k+1]) * (T[k+1] - T[k])   # linear in Q
 end
 
-Tf = [folding_temperature(r, t) for (r, t) in zip(scan, trajs)]
-prod = [SBMReplicaExchange(top, x0, tf - 15, tf + 27, 24; cosolvent=c)
-        for (tf, (_, c)) in zip(Tf, conditions)]
-trajs = simulate!(prod; gpu=true, nsweeps=10^6, nequil=10^5, nsample=200)
+Tf = Dict(r.title => folding_temperature(r, t) for (r, t) in zip(scan, trajs))
+window(name) = range(Tf[name] - 15, Tf[name] + 27, 24)
+
+prod = [
+    SBMReplicaExchange(top, x0, window("none");  title="none"),
+    SBMReplicaExchange(top, x0, window("urea2"); title="urea2", cosolvent=SBMCosolvent("urea" => 2.0)),
+    SBMReplicaExchange(top, x0, window("urea4"); title="urea4", cosolvent=SBMCosolvent("urea" => 4.0)),
+    SBMReplicaExchange(top, x0, window("tmao2"); title="tmao2", cosolvent=SBMCosolvent("tmao" => 2.0)),
+    SBMReplicaExchange(top, x0, window("tmao4"); title="tmao4", cosolvent=SBMCosolvent("tmao" => 4.0)),
+]
+trajs = simulate!(prod; gpu=true, nsweeps=10^6, nequil=10^5, save_positions=200,
+                  trajectory_file="production.dcd")
 ```
+
+The production run is the one worth keeping, so it names a file: the frames go
+to disk as they are sampled, one file per condition per rung, and a campaign
+that is killed overnight leaves behind everything it had reached. Reading any
+of them back is `Simulation(top, "production_urea4_07.dcd")`.
+
+Keying the folding temperatures by `title` rather than by position is the
+reason to have set one: the second stage names the condition it wants a window
+for, and adding or removing a condition cannot silently pair a window with the
+wrong cosolvent.
 
 The span above reaches the folded plateau at the cold end and the unfolded one
 at the hot end while keeping under 2 K between neighbours, which is what the
@@ -700,7 +778,7 @@ internal; see [Internals](@ref sbm_internals).
 
 ```@example sbm
 dyn = SBMDynamics(top, x; temperature=150.0, seed=1)
-trajectory = simulate!(dyn; nsteps=20000, nequil=5000, nsample=1000)
+trajectory = simulate!(dyn; nsteps=20000, nequil=5000, save_positions=1000)
 ```
 
 !!! note "Which sampler to use"
@@ -726,6 +804,132 @@ MolSimToolkit.StructureBasedModels.GromacsInterface.read_gro
 MolSimToolkit.StructureBasedModels.GromacsInterface.write_gro
 ```
 
+## [Reading a run](@id sbm_reading)
+
+[`simulate!`](@ref) returns a [`Simulation`](@ref): the frames it sampled, and
+nothing else. The energy, the fraction of native contacts, the radius of
+gyration and the accessible areas are not stored as the run goes -- they are
+functions of a configuration, and are recomputed from the frames when they are
+asked for:
+
+```@example sbm
+sim = SBMSimulation(top, x; title="none", temperature=150.0, seed=1)
+s = simulate!(sim; nsweeps=2000, nequil=500, save_positions=100)
+(mean(total_energy(s)), mean(fraction_of_native_contacts(s)), mean(radius_of_gyration(s)))
+```
+
+That the trajectory is the frames and nothing else is what makes an analysis
+added later see the same runs as one that existed when they were made, and what
+lets a trajectory produced elsewhere -- by GROMACS, from a file, by a
+reconstruction -- be read by the same functions. The cost is small next to the
+cost of producing the frames: a sweep touches every bead once per move, while
+reading one back is a single pass over the contacts.
+
+```@docs
+total_energy(::MolSimToolkit.Simulation{<:AbstractSBMSimulationType})
+fraction_of_native_contacts(::MolSimToolkit.Simulation{<:AbstractSBMSimulationType})
+radius_of_gyration(::MolSimToolkit.Simulation{<:AbstractSBMSimulationType})
+MolSimToolkit.sasa_particles(::MolSimToolkit.Simulation{<:AbstractSBMSimulationType})
+```
+
+The areas come back as `nbeads × nframes` matrices, which is the shape both
+questions want: sum over the beads for the area of each frame, over the frames
+for the mean area of each residue.
+
+```@example sbm
+a = sasa_particles(s)
+(size(a.total), mean(sum(a.total; dims=1)))
+```
+
+Because the result is an ordinary `Simulation`, everything else the package
+does with a trajectory applies to it: [`rmsd`](@ref), [`align`](@ref), the
+selection syntax of `PDBTools` through [`get_atoms`](@ref), a frame range, and
+any analysis written for a trajectory read from disk.
+
+### Keeping a run
+
+The frames of a run are in memory, and go with the session. Two ways to keep
+them, both writing an ordinary trajectory file in the format its extension
+names, through the same library that reads one:
+
+```julia
+# as the run goes: a run that is killed leaves behind every frame it reached
+s = simulate!(sim; nsweeps=10^6, save_positions=200, trajectory_file="urea4.dcd")
+
+# or afterwards, from what is already in memory
+save_trajectory(s, "urea4.dcd")
+```
+
+A ladder takes one name for all its rungs and adds the rung index to it
+(`urea4_01.dcd` … `urea4_24.dcd`); a campaign adds the title of each ladder
+first, so `trajectory_file="scan.dcd"` settles where everything goes:
+`scan_urea4_01.dcd`. This is what `title` is for.
+
+No trajectory format has anywhere to record which condition a run was of, so
+that goes in a small companion file written beside the frames -- the title, the
+temperature, the cosolvent, the cutoff and the sweep of each frame. It is what
+lets the run be read back as a run and not merely as coordinates:
+
+```julia
+back = Simulation(top, "urea4.dcd")   # a Simulation{SBMSimulationType} again
+mean(fraction_of_native_contacts(back))
+```
+
+The topology is the one thing that has to be supplied: it is not in the
+trajectory file, and nothing that reads native contacts or an energy can do
+without it. A trajectory of the same model produced elsewhere -- by GROMACS,
+say -- is read the same way, with the metadata given as keyword arguments since
+there is no companion file to read it from.
+
+```@docs
+MolSimToolkit.Simulation(::StructureBasedModel, ::AbstractString)
+sbm_metadata_file
+```
+
+### What carries the run with it
+
+The frames alone do not say which condition they are of. That is in the
+[`SBMTrajectory`](@ref) they are read from, which the `Simulation` holds and
+[`sbm_trajectory`](@ref) returns: the title, the temperature, the topology, the
+cosolvent model and the sweep at which each frame was taken.
+
+```@example sbm
+t = sbm_trajectory(s)
+(title(s), temperature(s), t.sweep[1:3])
+```
+
+Keeping the model with the frames is what lets the functions above be called on
+the `Simulation` alone -- the fraction of native contacts needs the native
+contacts, and the energy needs the whole Hamiltonian, cutoff and cosolvent
+included.
+
+```@docs
+SBMTrajectory
+sbm_trajectory
+title
+temperature
+MolSimToolkit.Simulation(::SBMTrajectory)
+```
+
+### The kind of a run
+
+The kind of the `Simulation` is its first type parameter, so an analysis can
+say what it is written for. [`SBMSimulationType`](@ref) marks a
+single-temperature run, whose frames are consecutive in time;
+[`SBMReplicaExchangeType`](@ref) marks a rung of a ladder, whose configurations
+are exchanged with its neighbours and are therefore *not* consecutive in time,
+though they are still a correct sample of the canonical ensemble at the
+temperature of the rung. An analysis that reads frames as a time series --
+a correlation time, a first-passage time -- should accept the first and refuse
+the second.
+
+```@docs
+AbstractSBMSimulationType
+SBMSimulationType
+SBMReplicaExchangeType
+model_atoms
+```
+
 ## [Internals](@id sbm_internals)
 
 These are the implementation: the energy and force kernels, the move and sweep
@@ -740,6 +944,8 @@ scripts use them. Reach them as `MolSimToolkit.StructureBasedModels.name`.
 ```@docs
 MolSimToolkit.StructureBasedModels.energy
 MolSimToolkit.StructureBasedModels.energy_components
+total_energy(::SBMSimulation)
+total_energy(::MolSimToolkit.StructureBasedModels.SBMDynamics)
 MolSimToolkit.StructureBasedModels.forces
 MolSimToolkit.StructureBasedModels.forces!
 ```

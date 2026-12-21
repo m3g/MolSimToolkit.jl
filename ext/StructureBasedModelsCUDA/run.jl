@@ -4,7 +4,7 @@
 # The loop mirrors `simulate!(::SBMReplicaExchange)` sweep for sweep: blocks of
 # `nexchange` sweeps, an exchange attempt after each block with alternating
 # parity, adaptation of the move sizes over the first fifth of the
-# equilibration, and a sample at every multiple of `nsample`. The one addition
+# equilibration, and a sample at every multiple of `save_positions`. The one addition
 # is `resync!` before each exchange, which recomputes the running energy and the
 # burial coordinates exactly from the coordinates.
 #
@@ -13,21 +13,35 @@ function SBM.simulate!(
     b::SBMCUDABatch{T};
     nsweeps::Integer=10^4,
     nequil::Integer=0,
-    nsample::Integer=10,
-    save_positions::Bool=false,
+    save_positions::Integer=10,
+    trajectory_file::Union{Nothing,AbstractString}=nothing,
+    trajectory_files=nothing,
     adapt::Bool=nequil > 0,
     target_acceptance::Real=0.4,
     show_progress::Bool=false,
     resync_every::Integer=1,
 ) where {T}
     nex = max(1, b.nexchange)
-    nsample % nex == 0 || throw(ArgumentError("""\n
+    SBM._check_sampling(nsweeps, save_positions)
+    save_positions % nex == 0 || throw(ArgumentError("""\n
         On the GPU a sample can only be taken at an exchange boundary, so
-        `nsample` ($nsample) must be a multiple of `nexchange` ($nex).
+        `save_positions` ($save_positions) must be a multiple of `nexchange` ($nex).
 
     """))
     resync_every >= 1 || throw(ArgumentError("`resync_every` must be at least 1, got $resync_every."))
-    trajectories = [[SBM.SBMTrajectory(t) for t in r.temperatures] for r in b.remds]
+    samples = [[SBM.SBMSamples() for _ in r.replicas] for r in b.remds]
+    # one stem per ladder: either given by the campaign entry point, which has
+    # already tagged them with the titles, or derived here from a single name
+    stems = if !isnothing(trajectory_files)
+        collect(trajectory_files)
+    elseif !isnothing(trajectory_file)
+        [SBM._tagged_file(trajectory_file, SBM._ladder_tag(r, i)) for (i, r) in enumerate(b.remds)]
+    else
+        fill(nothing, length(b.remds))
+    end
+    files = [SBM._rung_files(stem, length(r.replicas)) for (stem, r) in zip(stems, b.remds)]
+    # one topology for the whole batch, which is what makes a batch a batch
+    writers = [[SBM._open_writer(f, b.top) for f in lad] for lad in files]
     progress = SBM.Progress(nequil + nsweeps;
         enabled=show_progress, desc="Running SBM REMD on the GPU: ")
     nadapt = max(1, nequil ÷ 20)
@@ -62,14 +76,25 @@ function SBM.simulate!(
         iblock += 1
         _before_exchange!(b, iblock, resync_every)
         _exchange!(b)
-        if any(s -> s % nsample == 0, (before+1):isweep)
-            s = last(filter(s -> s % nsample == 0, (before+1):isweep))
-            _sample_all!(b, trajectories, s, save_positions)
+        if any(s -> s % save_positions == 0, (before+1):isweep)
+            s = last(filter(s -> s % save_positions == 0, (before+1):isweep))
+            _sample_all!(b, samples, writers, s)
         end
         SBM.next!(progress, step=n)
     end
     writeback!(b)
-    return trajectories
+    foreach(w -> foreach(SBM._close_writer, w), writers)
+    simulations = [
+        [
+            MolSimToolkit.Simulation{SBM.SBMReplicaExchangeType}(SBM.SBMTrajectory(r, s))
+            for (r, s) in zip(remd.replicas, lad)
+        ]
+        for (remd, lad) in zip(b.remds, samples)
+    ]
+    for (lad, lad_files) in zip(simulations, files), (simulation, file) in zip(lad, lad_files)
+        isnothing(file) || MolSimToolkit._save_trajectory_metadata(simulation, file)
+    end
+    return simulations
 end
 
 #
@@ -88,23 +113,18 @@ function _before_exchange!(b::SBMCUDABatch, iblock::Integer, resync_every::Integ
     return b
 end
 
-# One sample of every replica: the coordinates come down from the device and the
-# observables are computed by the same CPU functions the CPU sampler uses, so
-# there is only one implementation of Q and Rg to trust.
-function _sample_all!(b::SBMCUDABatch, trajectories, isweep::Integer, save_positions::Bool)
+# One sample of every replica: the coordinates come down from the device, which
+# is all a sample is. The observables are recomputed from them on the CPU, by
+# the same functions a run made on the CPU is read with, so there is only one
+# implementation of the energy, of Q and of Rg to trust.
+function _sample_all!(b::SBMCUDABatch, samples, writers, isweep::Integer)
     xs = _positions(b)
-    etot = Array(b.ETOT)
     for l in 1:b.nlad, k in 1:b.nrepl
         r = (l - 1) * b.nrepl + k
-        traj = trajectories[l][k]
-        x = xs[r]
-        push!(traj.sweep, isweep)
-        push!(traj.energy, etot[r])
-        push!(traj.contacts, SBM.fraction_of_native_contacts(b.top, x))
-        push!(traj.gyration, SBM.radius_of_gyration(x))
-        save_positions && push!(traj.positions, x)
+        SBM._sample!(samples[l][k], isweep, xs[r])
+        SBM._write_sample!(writers[l][k], xs[r])
     end
-    return trajectories
+    return samples
 end
 
 """
