@@ -26,7 +26,7 @@ julia> testdir = "$(@__DIR__)/test"
 "/home/lucasv/.julia/dev/MolSimToolkit/src/Reweighting/test"
 
 julia> simulation = Simulation("$testdir/Testing_reweighting.pdb", "/$testdir/Testing_reweighting_10_frames_trajectory.xtc")
-Simulation 
+Simulation{StandardSimulationType}
     Atom type: PDBTools.Atom
     PDB file: /home/lucasv/.julia/dev/MolSimToolkit/src/Resampling/test/Testing_resampling.pdb
     Trajectory file: /home/lucasv/.julia/dev/MolSimToolkit/src/Resampling/test/Testing_reweighting_10_frames_trajectory.xtc

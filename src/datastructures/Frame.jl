@@ -15,19 +15,23 @@ struct Point3D{T} <: FieldVector{3,T}
 end
 
 """
-    Frame
+    Frame{T}
 
-Structure that contains the data of a trajectory frame.
+A frame of a trajectory: the positions of the atoms and the unit cell. Frames are obtained
+from a [`Simulation`](@ref), and are read with:
 
-Public interface:
+- `positions(::Frame)`: the positions of the atoms, as a vector of [`Point3D`](@ref).
+- `unitcell(::Frame)`: the `UnitCell` of the frame, or `nothing` if the system is not periodic.
 
-- `positions(::Frame)`: returns an array of positions of atoms in the frame.
-- `unitcell(::Frame)`: returns the `UnitCell` object of the frame (or `nothing`, if the system is not periodic).
+`T` is the type of the source the frame is read from: `Chemfiles.Frame` for trajectory
+files, and [`PlainCoordinates`](@ref) for frames held in memory. It is not the kind of the
+simulation, which is a parameter of the [`Simulation`](@ref) only, and an analysis does not
+need to know it: the functions above are the same for every frame.
 
 The fields of `Frame` are considered internal and should not be accessed directly. Use the provided functions instead.
 
 """
-struct Frame{T<:Chemfiles.Frame}
+struct Frame{T}
     frame::T
     positions::Vector{Point3D{Float64}}
     unitcell_matrix::MMatrix{3,3,Float64,9}
@@ -39,7 +43,7 @@ function Frame(cf::Chemfiles.Frame)
     unitcell_matrix = MMatrix{3,3,Float64,9}(transpose(Chemfiles.matrix(Chemfiles.UnitCell(cf))))
     return Frame(cf, positions, unitcell_matrix)
 end
-Base.show(io::IO, f::Frame) = print(io, "Frame{Chemfiles.Frame} - first atom position: $(positions(f)[1])")
+Base.show(io::IO, f::Frame{T}) where {T} = print(io, "Frame{$T} - first atom position: $(positions(f)[1])")
 
 """
     positions(frame::Frame)

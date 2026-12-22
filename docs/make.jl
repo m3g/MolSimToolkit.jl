@@ -32,6 +32,7 @@ makedocs(
             "Dihedral angle analysis" => "Dihedrals.md",
             "J coupling constants" => "karplus.md",
             "Secondary structure" => "secondary_structures.md",
+            "Native contacts" => "native_contacts.md",
             "Structural alignment" => "structural_alignment.md",
         ],
         "Statistics" => Any[
@@ -52,6 +53,7 @@ makedocs(
             "Simulation Reweighting" => "Reweighting.md",
             "Cluster submission management" => "Coaraci.md",
             "Transfer free energies" => "mvalues.md",
+            "Structure-based models" => "structure_based_models.md",
         ],
     ],
 )

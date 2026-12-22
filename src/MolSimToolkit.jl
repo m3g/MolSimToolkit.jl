@@ -60,6 +60,13 @@ import PDBTools.hydrogen_bonds
 export hydrogen_bonds
 export hydrogen_bond_occupancy, HydrogenBondOccupancy, HBond
 
+# PDBTools.sasa_particles is overloaded for the coarse-grained structure-based
+# model (see StructureBasedModels) and reexported here, for the same reason
+# hydrogen_bonds is: a method added to someone else's function is only usable if
+# the function is in scope.
+import PDBTools.sasa_particles
+export sasa_particles
+
 # Reexported from ProteinSecondaryStructures for convenience
 using ProteinSecondaryStructures: dssp_run, stride_run, 
     ss_code, ss_number, ss_name
@@ -75,13 +82,17 @@ include("../test/Testing.jl")
 
 # Data structures
 include("./datastructures/Frame.jl")
+include("./datastructures/PlainCoordinates.jl")
 include("./datastructures/Trajectory.jl")
 include("./datastructures/Simulation.jl")
+include("./datastructures/write_trajectory.jl")
 
 # Structural properties
 include("./miscellaneous_functions/distances.jl")
 include("./miscellaneous_functions/dihedrals.jl")
 include("./miscellaneous_functions/center_of_mass.jl")
+include("./miscellaneous_functions/native_contacts.jl")
+include("./miscellaneous_functions/radius_of_gyration.jl")
 include("./miscellaneous_functions/most_representative_structure.jl")
 include("./secondary_structure/secondary_structure.jl")
 include("./hydrogen_bonds/hydrogen_bonds.jl")
@@ -110,6 +121,8 @@ include("./MolecularMinimumDistances/MolecularMinimumDistances.jl")
 include("./gromacs/remd.jl")
 include("./Reweighting/Reweighting.jl")
 @reexport using .Reweighting
+include("./StructureBasedModels/StructureBasedModels.jl")
+@reexport using .StructureBasedModels
 
 # Cluster management
 include("./Coaraci/Coaraci.jl")

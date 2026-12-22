@@ -1,0 +1,21 @@
+# Coverage is measured on the GitHub runners, which have no CUDA device. The
+# StructureBasedModelsCUDA extension therefore cannot execute a single line
+# there: counting it would report ~1000 lines as untested on every pull
+# request and say nothing about whether they are. It is tested on a GPU
+# instead, by test/gpu/validate.jl, which checks the device results against
+# the CPU implementation term by term.
+ignore:
+  - "ext/StructureBasedModelsCUDA/**"
+
+coverage:
+  status:
+    project:
+      default:
+        threshold: 1%
+    patch:
+      default:
+        threshold: 1%
+
+comment:
+  layout: "reach, diff, flags, files"
+  require_changes: true

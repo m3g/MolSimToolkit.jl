@@ -1,16 +1,23 @@
 """
-    Trajectory
+    Trajectory{T}
 
-Structure that contains the data stream of one or more trajectory files. If more than one
-file is provided, the files are considered sequential parts of the same trajectory, and
-the frames are indexed continuously across files.
+The frames of a [`Simulation`](@ref), read from one or more sources. Several sources are
+consecutive parts of the same trajectory, and their frames are indexed continuously.
+
+`T` is the type of the source: `Chemfiles.Trajectory` for trajectory files, and
+[`PlainCoordinates`](@ref) for frames held in memory. It says where the frames are read
+from, and not what they are of: that is the kind of the simulation, which is a parameter
+of the [`Simulation`](@ref).
+
+A new type of source must implement six internal functions: `_nframes`, `_nparticles`,
+`_frame`, `_read_step!`, `_path` and `_close`.
 
 All methods dispatching on `Trajectory` are considered internal.
 
 """
-struct Trajectory{T<:Chemfiles.Trajectory}
+struct Trajectory{T}
     trajectories::Vector{T}
-    # number of frames in the files preceding each file
+    # number of frames in the sources preceding each source
     offsets::Vector{Int}
 end
 Trajectory(filename::AbstractString) = Trajectory([filename])
@@ -18,33 +25,59 @@ function Trajectory(filenames::AbstractVector{<:AbstractString})
     if isempty(filenames)
         throw(ArgumentError("At least one trajectory file must be provided."))
     end
-    trajectories = [Chemfiles.Trajectory(String(file)) for file in filenames]
-    lengths = [Int(Chemfiles.length(t)) for t in trajectories]
+    return Trajectory([Chemfiles.Trajectory(String(file)) for file in filenames])
+end
+
+# From any set of sources: the offsets, and the check that they describe one
+# system. Every constructor above funnels here, and so does a source held in
+# memory, which is how the two kinds share the indexing across parts.
+function Trajectory(sources::AbstractVector)
+    if isempty(sources)
+        throw(ArgumentError("At least one trajectory source must be provided."))
+    end
+    lengths = [_nframes(s) for s in sources]
     offsets = cumsum(lengths) .- lengths
-    if length(trajectories) > 1
-        natoms = [Int(Chemfiles.length(Chemfiles.read_step(t, 0))) for t in trajectories if Chemfiles.length(t) > 0]
-        if !allequal(natoms)
-            foreach(Chemfiles.close, trajectories)
+    if length(sources) > 1
+        nparticles = [_nparticles(s) for s in sources if _nframes(s) > 0]
+        if !allequal(nparticles)
+            # the names have to be read before closing: a closed source cannot say
+            # where it came from, and this message is the only place it is asked
+            names = join(_path.(sources), ", ")
+            foreach(_close, sources)
             throw(ArgumentError("""\n
-                All trajectory files must have the same number of atoms.
-                Got number of atoms: $(join(natoms, ", ")) for files: $(join(filenames, ", ")).
+                All parts of a trajectory must have the same number of atoms.
+                Got number of atoms: $(join(nparticles, ", ")) for: $names.
 
             """))
         end
     end
-    return Trajectory(trajectories, offsets)
+    return Trajectory(collect(sources), offsets)
 end
-Base.length(t::Trajectory) = last(t.offsets) + Int(Chemfiles.length(last(t.trajectories)))
-Base.read(t::Trajectory) = Frame(Chemfiles.read(first(t.trajectories)))
-Base.close(t::Trajectory) = foreach(Chemfiles.close, t.trajectories)
+Trajectory(source) = Trajectory([source])
+
+Base.length(t::Trajectory) = last(t.offsets) + _nframes(last(t.trajectories))
+Base.read(t::Trajectory) = _frame(first(t.trajectories))
+Base.close(t::Trajectory) = foreach(_close, t.trajectories)
 function path_trajectory(t::Trajectory)
-    paths = [normpath(Chemfiles.path(traj)) for traj in t.trajectories]
+    paths = [_path(traj) for traj in t.trajectories]
     return length(paths) == 1 ? only(paths) : paths
 end
 raw_length(t::Trajectory) = length(t)
 function read_step!(t::Trajectory, i_next_frame::Int, f::Frame)
     ifile = searchsortedlast(t.offsets, i_next_frame - 1)
-    Chemfiles.read_step!(t.trajectories[ifile], i_next_frame - 1 - t.offsets[ifile], f.frame)
+    return _read_step!(t.trajectories[ifile], i_next_frame - t.offsets[ifile], f)
+end
+
+#
+# The source interface, for trajectory files read through Chemfiles.
+#
+_nframes(t::Chemfiles.Trajectory) = Int(Chemfiles.length(t))
+_nparticles(t::Chemfiles.Trajectory) = Int(Chemfiles.length(Chemfiles.read_step(t, 0)))
+_close(t::Chemfiles.Trajectory) = Chemfiles.close(t)
+_path(t::Chemfiles.Trajectory) = normpath(Chemfiles.path(t))
+_frame(t::Chemfiles.Trajectory) = Frame(Chemfiles.read(t))
+function _read_step!(t::Chemfiles.Trajectory, istep::Integer, f::Frame)
+    Chemfiles.read_step!(t, istep - 1, f.frame)   # Chemfiles counts from zero
     copyto!(f.positions, reinterpret(Point3D{Float64}, Chemfiles.positions(f.frame)))
     f.unitcell_matrix .= transpose(Chemfiles.matrix(Chemfiles.UnitCell(f.frame)))
     return f
