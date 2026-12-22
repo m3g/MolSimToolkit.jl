@@ -1,7 +1,8 @@
 export PlainCoordinates
 
 """
-    PlainCoordinates(coordinates; unitcell=nothing)
+    PlainCoordinates(frames; unitcell=nothing)
+    PlainCoordinates(positions; unitcell=nothing)
 
 An in-memory source of frames for a [`Trajectory`](@ref): the coordinates of
 every frame, held as a vector of vectors of 3D points, with no file behind
@@ -10,8 +11,9 @@ structure-based model run, a reconstruction, a set of frames built by hand --
 be wrapped in a [`Simulation`](@ref) and passed to the same analyses as a
 trajectory read from disk.
 
-`coordinates[i][j]` is the position of bead `j` in frame `i`. Every frame must
-hold the same number of particles.
+`frames[i][j]` is the position of particle `j` in frame `i`. Every frame must hold
+the same number of particles. A single vector of `positions` is a trajectory of one
+frame.
 
 `unitcell` is the cell of the system, if it is periodic; the default,
 `nothing`, marks it as non-periodic, which is the usual case for the coarse
@@ -25,6 +27,10 @@ julia> using MolSimToolkit, StaticArrays
 julia> frames = [[SVector(0.0, 0.0, Float64(i)), SVector(1.0, 0.0, 0.0)] for i in 1:10];
 
 julia> simulation = Simulation(atoms, PlainCoordinates(frames));
+
+julia> one_frame = PlainCoordinates(frames[1])
+PlainCoordinates with 1 frames of 2 particles
+    unit cell: none (non-periodic)
 ```
 
 """
@@ -48,6 +54,10 @@ function PlainCoordinates(coordinates::AbstractVector{<:AbstractVector}; unitcel
     uc = isnothing(unitcell) ? nothing : (unitcell isa UnitCell ? unitcell : UnitCell(unitcell))
     return PlainCoordinates{typeof(coordinates)}(coordinates, uc)
 end
+
+# The positions of a single frame: a vector of points, and not of vectors of points
+PlainCoordinates(positions::AbstractVector{<:AbstractVector{<:Real}}; unitcell=nothing) =
+    PlainCoordinates([positions]; unitcell)
 
 function Base.show(io::IO, pc::PlainCoordinates)
     print(io, chomp("""
@@ -141,6 +151,13 @@ end
         @test simulation_kind(sim) == OtherKind
         @test raw_length(sim) == 10
     end
+
+    # one set of positions is one frame
+    one_frame = PlainCoordinates(frames[3]; unitcell=[10.0, 10.0, 10.0])
+    @test MolSimToolkit._nframes(one_frame) == 1
+    @test MolSimToolkit._nparticles(one_frame) == 2
+    @test positions(MolSimToolkit._frame(one_frame)) ≈ frames[3]
+    @test one_frame.unitcell isa UnitCell
 
     # the two ways to be malformed
     @test_throws ArgumentError PlainCoordinates(Vector{Vector{SVector{3,Float64}}}())

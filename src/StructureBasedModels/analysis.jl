@@ -14,7 +14,9 @@
 export total_energy
 
 # Every configuration of a simulation, in a buffer that is refilled frame by
-# frame: the analyses below differ only in what they do with it.
+# frame: the analyses below differ only in what they do with it. The runs of this
+# module have no unit cell, but a trajectory of the same model written by another
+# program may, and the chain is then made whole.
 function _foreach_configuration(f::F, simulation::SBMSimulationResult) where {F<:Function}
     t = sbm_trajectory(simulation)
     x = Vector{SVector{3,Float64}}(undef, natoms(t.sbm))
@@ -26,6 +28,11 @@ function _foreach_configuration(f::F, simulation::SBMSimulationResult) where {F<
         """))
         for i in eachindex(x, p)
             x[i] = SVector{3,Float64}(p[i])
+        end
+        # the matrix is read directly because `unitcell` warns if there is none, which
+        # is the usual case here
+        if !all(==(0), frame.unitcell_matrix)
+            reconstruct_structure!(x, eachindex(x), MolSimToolkit.unitcell(frame))
         end
         f(iframe, x)
     end
@@ -195,6 +202,17 @@ _accessibility_parameters(c::SBMCosolvent) = c.params
     half = Simulation(MolSimToolkit.StructureBasedModels.sbm_trajectory(s); step=2)
     @test length(radius_of_gyration(half)) == 2
     @test radius_of_gyration(half) ≈ radius_of_gyration(s)[[1, 3]]
+
+    # a periodic trajectory of the same model gives the same results as a whole one
+    box = 100.0
+    wrapped = [[mod.(p, box) for p in x .+ Ref(SVector(95.0, 0.0, 0.0) - x[1])] for x in frames]
+    @test any(x -> any(i -> abs(x[i+1][1] - x[i][1]) > 50, 1:natoms(sbm)-1), wrapped)
+    t = sbm_trajectory(s)
+    periodic = Simulation(SBMTrajectory(t.title, t.temperature, t.sbm, t.cosolvent, t.cutoff, t.step,
+        PlainCoordinates(wrapped; unitcell=[box, box, box])))
+    @test radius_of_gyration(periodic) ≈ radius_of_gyration(s)
+    @test total_energy(periodic) ≈ total_energy(s)
+    @test fraction_of_native_contacts(periodic) == fraction_of_native_contacts(s)
 
     # with a cosolvent, the energy includes the transfer term
     sc = SBMSimulation(sbm, x0; temperature=140.0, seed=1, cosolvent=SBMCosolvent("urea" => 4.0))

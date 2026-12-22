@@ -16,7 +16,7 @@ module StructureBasedModels
 
 import ..MolSimToolkit
 import ..MolSimToolkit: radius_of_gyration
-using ..MolSimToolkit: native_contacts, _pairs_within
+using ..MolSimToolkit: native_contacts, reconstruct_structure!, _pairs_within, _unwrapped, _fixed_unitcell
 import PDBTools
 import CellListMap
 import Chemfiles

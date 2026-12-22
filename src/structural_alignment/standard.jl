@@ -26,6 +26,16 @@ later one. This makes the function robust to structures formed by more than one 
 dimer, or a set of indices obtained by concatenating a structure and a separate complex), for
 which a single branch is typically enough to reconnect the chains.
 
+!!! warning
+    The reconstruction is meant for a **single chain, without missing residues**. As
+    long as consecutive atoms are closer than `dmax`, their order determines where each
+    one goes, and the structure is recovered exactly. Across a larger distance -- from one
+    chain to the next, or over a gap in the chain -- it is not determined, and what follows
+    is placed at the periodic image closest to the *last atom* before it. That is the
+    right image if the periodic images are far away, as in a large solvent box, and can
+    be a wrong one otherwise, as in the unit cell of a crystal. Contacts and distances
+    between the parts may then not be the original ones.
+
 # Arguments
 
 - `x`: the coordinates of the atoms, modified in place.

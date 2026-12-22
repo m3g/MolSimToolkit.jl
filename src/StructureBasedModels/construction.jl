@@ -25,6 +25,8 @@ as keyword arguments (default: a single chain, numbered from 1).
 
 - `method`, `cutoff`, `shadowing_radius`, `min_sequence_distance`: forwarded to
   [`native_contacts`](@ref).
+- `unitcell`: the unit cell of the structure, if it is broken by periodic boundary
+  conditions, as in [`native_contacts`](@ref) (default: `nothing`).
 - `kb`, `kθ`, `kϕ`: force constants of the bonds (kJ/mol/Å²), angles
   (kJ/mol/rad²) and dihedrals (kJ/mol). Default to the SMOG Cα values of
   200.0, 40.0 and 1.0.
@@ -54,6 +56,7 @@ function StructureBasedModel(
     cutoff::Real=6.0,
     shadowing_radius::Real=1.0,
     min_sequence_distance::Integer=4,
+    unitcell=nothing,
     kargs...
 )
     cas = filter(at -> PDBTools.name(at) == "CA", atoms)
@@ -64,8 +67,9 @@ function StructureBasedModel(
         exactly one CA atom per residue to be coarse-grained into a Cα model.
 
     """))
-    contact_map = native_contacts(atoms; method, cutoff, shadowing_radius, min_sequence_distance)
-    positions = [SVector{3,Float64}(PDBTools.position(at)) for at in cas]
+    cell = _fixed_unitcell(atoms, unitcell)
+    contact_map = native_contacts(atoms; method, cutoff, shadowing_radius, min_sequence_distance, unitcell=cell)
+    positions = _unwrapped([SVector{3,Float64}(PDBTools.position(at)) for at in cas], cell)
     return _structure_based_model(
         positions,
         [PDBTools.resname(at) for at in cas],
@@ -215,6 +219,15 @@ end
     @test_logs (:warn,) match_mode = :any StructureBasedModel(gapped)
     # the warning can be silenced
     @test_logs StructureBasedModel(gapped; warn_chain_breaks=false)
+
+    # and from a structure broken by periodic boundary conditions
+    xmean = sum(position(at)[1] for at in ats) / length(ats)
+    broken = copy.(collect(ats))
+    foreach(at -> set_position!(at, position(at) + SVector(position(at)[1] > xmean ? -60.0 : 0.0, 0.0, 0.0)), broken)
+    whole = StructureBasedModel(broken; unitcell=[60.0, 60.0, 60.0])
+    @test [(c.i, c.j) for c in whole.contacts] == [(c.i, c.j) for c in sbm.contacts]
+    @test all(a.r0 ≈ b.r0 for (a, b) in zip(whole.bonds, sbm.bonds))
+    @test all(a.σ ≈ b.σ for (a, b) in zip(whole.contacts, sbm.contacts))
 
     # the model can be built from a file as well as from the atoms
     from_file = StructureBasedModel(PDBTools.test_file("1MJC_native.pdb"))

@@ -5,7 +5,7 @@ CollapsedDocStrings = true
 # Native contacts
 
 `native_contacts` computes the residue-residue contact map of a protein structure,
-given as a vector of atoms:
+given as a vector of atoms. It is meant for a single chain:
 
 ```@example native_contacts
 using MolSimToolkit, PDBTools, LazyArtifacts
@@ -40,6 +40,15 @@ plot(MolSimStyle;
 )
 scatter!(first.(shadow), last.(shadow); label="shadow ($(length(shadow)))", markersize=3)
 scatter!(last.(cutoff), first.(cutoff); label="cutoff ($(length(cutoff)))", markersize=3)
+```
+
+A structure taken from a simulation with periodic boundary conditions may be broken across
+them. Give the unit cell to have it reconstructed before the contacts are computed. The
+atoms obtained with `get_atoms` carry the cell of the frame, which is used with
+`unitcell=true`:
+
+```julia
+native_contacts(select(get_atoms(simulation), "protein"); unitcell=true)
 ```
 
 These are the contacts that define a [structure-based model](@ref structure_based_models).

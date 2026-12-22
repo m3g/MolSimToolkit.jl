@@ -3,12 +3,12 @@ export native_contacts
 """
     native_contacts(atoms::AbstractVector{<:PDBTools.Atom};
         method=:shadow, cutoff=6.0, shadowing_radius=1.0, min_sequence_distance=4,
+        unitcell=nothing,
     )
 
 Computes the native residue-residue contact map of a structure, returning a
 sorted vector of `(i,j)` tuples of *residue indices* (1-based, in the order in
-which the residues appear in `atoms`). Periodic boundary conditions are not
-considered: the structure must not be broken across them.
+which the residues appear in `atoms`).
 
 Hydrogen atoms are always ignored. Two residues are in contact if any pair of
 their heavy atoms satisfies the criterion of `method`:
@@ -22,9 +22,27 @@ their heavy atoms satisfies the criterion of `method`:
   "CSU-like" cutoff map).
 
 Only residue pairs separated by at least `min_sequence_distance` positions in
-the sequence are returned. The sequence is the order of the residues in `atoms`,
-whatever their chain, so that the minimum distance also applies between the end of
-one chain and the beginning of the next.
+the sequence are returned.
+
+If the structure comes from a simulation with periodic boundary conditions, give its
+`unitcell`: the structure is then made whole with [`reconstruct_structure!`](@ref),
+without modifying `atoms`. It can be `unitcell=true`, to use the cell that `atoms`
+carry (as those returned by [`get_atoms`](@ref) do), or a unit cell, as in the
+constructor of [`Simulation`](@ref).
+
+!!! warning
+    This function is meant for a **single chain**. With more than one:
+
+    - the sequence is the order of the residues in `atoms`, whatever their chain, so
+      `min_sequence_distance` also excludes pairs between the end of one chain and the
+      beginning of the next;
+    - with `unitcell`, a chain can be placed at a periodic image that is not the one
+      in contact with the others, and the contacts between chains are then wrong. The
+      same can happen, though rarely, to the parts of a chain with missing residues
+      (see [`reconstruct_structure!`](@ref)).
+
+    The unit cell carried by `atoms` is not used unless asked for because the PDB files
+    of crystal structures have one as well, and are already whole.
 
 These are the native contacts of a [`StructureBasedModel`](@ref).
 
@@ -51,6 +69,7 @@ function native_contacts(
     cutoff::Real=6.0,
     shadowing_radius::Real=1.0,
     min_sequence_distance::Integer=4,
+    unitcell=nothing,
 )
     method in (:shadow, :cutoff) || throw(ArgumentError("""\n
         Unknown contact map method: :$method. Use :shadow or :cutoff.
@@ -65,6 +84,8 @@ function native_contacts(
         push!(iresidue, ires)
     end
     isempty(x) && throw(ArgumentError("No heavy atoms found in the given structure."))
+
+    x = _unwrapped(x, _fixed_unitcell(atoms, unitcell))
 
     # candidate pairs of heavy atoms within the cutoff
     pairs = _pairs_within(x, cutoff)
@@ -150,6 +171,7 @@ end
     using MolSimToolkit
     using MolSimToolkit: _pairs_within
     using PDBTools
+    using PDBToolsBase: Structure
     using LazyArtifacts
     using StaticArrays: SVector
     using Random: MersenneTwister
@@ -172,6 +194,19 @@ end
     @test length(native_contacts(ats; method=:cutoff, cutoff=8.0)) > length(cm_cut)
     # Hydrogen atoms do not count
     @test native_contacts(select(ats, "not element H")) == cm_shadow
+
+    # A structure broken by the periodic boundaries has the same contacts as the
+    # whole one if the unit cell is given, and is not modified
+    box = [60.0, 60.0, 60.0]
+    broken = copy.(collect(ats))
+    xmean = sum(position(at)[1] for at in ats) / length(ats)
+    foreach(at -> set_position!(at, position(at) + SVector(position(at)[1] > xmean ? -60.0 : 0.0, 0.0, 0.0)), broken)
+    @test native_contacts(broken) != cm_shadow
+    @test native_contacts(broken; unitcell=box) == cm_shadow
+    @test native_contacts(broken) != cm_shadow
+    @test native_contacts(Structure(broken; unitcell=UnitCell(box)); unitcell=true) == cm_shadow
+    @test native_contacts(Structure(broken; unitcell=UnitCell(box))) != cm_shadow
+    @test_throws ArgumentError native_contacts(broken; unitcell=true)
 
     @test_throws ArgumentError native_contacts(ats; method=:unknown)
     @test_throws ArgumentError native_contacts(empty(ats))

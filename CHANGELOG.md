@@ -13,9 +13,9 @@ MolSimToolkit.jl Changelog
 Version 3.0.5-DEV
 -------------
 - ![FEATURE][badge-feature] A `Simulation` has a kind, its first type parameter, on which an analysis can dispatch: `StandardSimulationType` by default, returned by `simulation_kind`.
-- ![FEATURE][badge-feature] `PlainCoordinates` holds the frames of a trajectory in memory, and can be given to `Simulation` in place of a trajectory file.
-- ![FEATURE][badge-feature] `native_contacts` computes the residue-residue contact map of a structure, with the shadow map or with a distance cutoff.
-- ![FEATURE][badge-feature] `radius_of_gyration` of frames held in memory (`PlainCoordinates`).
+- ![FEATURE][badge-feature] `PlainCoordinates` holds the frames of a trajectory in memory, and can be given to `Simulation` in place of a trajectory file. A single vector of positions is a trajectory of one frame.
+- ![FEATURE][badge-feature] `native_contacts` computes the residue-residue contact map of a structure, with the shadow map or with a distance cutoff. A structure broken by periodic boundary conditions is reconstructed if its `unitcell` is given.
+- ![FEATURE][badge-feature] `radius_of_gyration` of frames held in memory (`PlainCoordinates`). Frames with a unit cell are reconstructed first.
 - ![FEATURE][badge-feature] `Simulation(atoms, trajectory)` accepts any combination of its inputs: a PDB or mmCIF file or a vector of atoms, with one or more trajectory files or frames in memory.
 - ![FEATURE][badge-feature] `save_trajectory` writes the frames of a `Simulation` to a trajectory file.
 - ![EXPERIMENTAL][badge-experimental] The interface of `StructureBasedModels` is the construction of a model and the simulation of it. The energy and force kernels, the move and step primitives, the checkpoint reader and writer, the GPU batch and device query, and the coarse-grained accessibility internals are reachable as `StructureBasedModels.name` and documented under Internals, but are not exported: 45 exported names became 17. The fitting of the accessibility parameters against all-atom areas left the package altogether -- it is development code, run once, and ships as supporting information of the work the parameters come from. Langevin dynamics is documented last, after replica exchange: it is the only path to a kinetic quantity, and Monte Carlo with replica exchange is the sampler for everything thermodynamic.
