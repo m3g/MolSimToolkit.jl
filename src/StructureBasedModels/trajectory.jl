@@ -100,7 +100,7 @@ Fields:
 - `cosolvent`: the [`SBMCosolvent`](@ref) model that was in the Hamiltonian, or
   `nothing`.
 - `cutoff`: the cutoff of the non-native repulsion that was used, in Å.
-- `sweep`: the sweep (or step, for a dynamics) at which each frame was taken.
+- `step`: the step at which each frame was taken.
 - `coordinates`: the source the frames are read from. In memory, that is a
   [`PlainCoordinates`](@ref MolSimToolkit.PlainCoordinates); the wrapper exists
   so that the same metadata can be carried over a different representation --
@@ -116,7 +116,7 @@ struct SBMTrajectory{C,S}
     top::StructureBasedModel
     cosolvent::S
     cutoff::Float64
-    sweep::Vector{Int}
+    step::Vector{Int}
     coordinates::C
 end
 
@@ -163,7 +163,7 @@ the other constructors of `Simulation`.
 ## Example
 
 ```julia-repl
-julia> s = simulate!(SBMSimulation(top, x0; title="urea4"); nsweeps=10^5, save_positions=100);
+julia> s = simulate!(SBMSimulation(top, x0; title="urea4"); nsteps=10^5, save_positions=100);
 
 julia> second_half = Simulation(sbm_trajectory(s); first=501);
 ```
@@ -184,7 +184,7 @@ MolSimToolkit.Simulation(trajectory::SBMTrajectory; kargs...) =
     sbm_trajectory(simulation::Simulation)
 
 The [`SBMTrajectory`](@ref) the frames of `simulation` are read from: the
-topology that was simulated, the condition, the temperature and the sweep at
+topology that was simulated, the condition, the temperature and the step at
 which each frame was taken.
 
 """
@@ -248,7 +248,7 @@ end
 
     # a run returns a Simulation whose frames are the sampled configurations
     sim = SBMSimulation(top, x0; title="none", temperature=140.0, seed=1)
-    s = simulate!(sim; nsweeps=200, save_positions=50)
+    s = simulate!(sim; nsteps=200, save_positions=50)
     @test s isa Simulation{SBMSimulationType}
     @test simulation_kind(s) == SBMSimulationType
     @test length(s) == 4
@@ -259,7 +259,7 @@ end
 
     t = sbm_trajectory(s)
     @test t isa SBMTrajectory
-    @test t.sweep == [50, 100, 150, 200]
+    @test t.step == [50, 100, 150, 200]
     @test t.top === top
     @test isnothing(t.cosolvent)
     @test length(t) == 4
@@ -277,7 +277,7 @@ end
     @test simulation_kind(Simulation{SBMReplicaExchangeType}(t)) == SBMReplicaExchangeType
 
     # a run that samples nothing says so, instead of returning a simulation with no frames
-    @test_throws ArgumentError simulate!(SBMSimulation(top, x0; seed=1); nsweeps=10, save_positions=50)
+    @test_throws ArgumentError simulate!(SBMSimulation(top, x0; seed=1); nsteps=10, save_positions=50)
 
     # and a simulation that did not come from a run has no SBM trajectory to give
     other = Simulation(

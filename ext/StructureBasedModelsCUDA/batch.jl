@@ -57,7 +57,7 @@ function Base.show(io::IO, ::MIME"text/plain", b::SBMCUDABatch{T}) where {T}
     print(io, chomp("""
     SBMCUDABatch{$T}
         $(b.nlad) ladders of $(b.nrepl) replicas = $(b.nrep) blocks of $(b.nthreads) threads
-        $(b.nb) beads, exchange every $(b.nexchange) sweeps
+        $(b.nb) beads, exchange every $(b.nexchange) steps
         shared memory: $(b.shmem) B per block (Monte Carlo), $(b.shmem64) B (resync)
     """))
 end
@@ -220,7 +220,7 @@ function SBM.resync!(b::SBMCUDABatch{T}) where {T}
     return b
 end
 
-function _sweeps!(b::SBMCUDABatch{T}, n::Integer) where {T}
+function _steps!(b::SBMCUDABatch{T}, n::Integer) where {T}
     CUDA.@cuda threads = b.nthreads blocks = b.nrep shmem = b.shmem _kernel_mc!(
         b.X, b.CB, b.NBB, b.NSC, b.RNG, b.ENE, b.BETA, b.DISP, b.ROT,
         b.NACC, b.NATT, b.COND, b.cbb, b.csc,

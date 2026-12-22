@@ -40,7 +40,7 @@ Last run on an RTX 4060 Ti / i9-14900KF: **206 passed, 0 failed**, 15m52s.
 
 Across the folding transition this model's observables are bimodal and converge
 far too slowly to test an implementation against. `cpu_scatter.jl` measures
-this directly: eight **independent CPU ladders**, 132,000 sweeps each, over
+this directly: eight **independent CPU ladders**, 132,000 steps each, over
 130-210 K.
 
 | T (K) | ⟨Q⟩ CPU min | CPU max | CPU sd | ⟨Rg⟩ CPU sd (Å) | exchange acc. sd |

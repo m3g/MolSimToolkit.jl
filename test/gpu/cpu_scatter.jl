@@ -10,7 +10,7 @@ xnat = [SVector{3,Float64}(position(at)) for at in ats if PDBTools.name(at) == "
 lad = temperature_ladder(130.0, 210.0, 8)
 remd = SBMReplicaExchange(top, xnat, lad; nexchange=10, seed=seed,
                           cosolvent=SBMCosolvent("urea"; concentration=2.0), parallel=false)
-tr = simulate!(remd; nsweeps=132_000, nequil=12_000, save_positions=50)
+tr = simulate!(remd; nsteps=132_000, nequil=12_000, save_positions=50)
 r = exchange_ratio(remd)
 print("SEED $seed EXCH")
 for i in 1:7; @printf(" %.4f", r[i]); end

@@ -41,10 +41,10 @@ configuration `x0` (a vector of 3D positions, in Å). Run it with
   bond lengths, and are needed for ergodicity.
 
   !!! note "Cost of the pivot moves for large models"
-      A displacement or crankshaft move costs `O(N)`, so a sweep of those costs
+      A displacement or crankshaft move costs `O(N)`, so a step of those costs
       `O(N²)`. A pivot move rotates half of the chain and costs `O(N²)`, so a
-      sweep that contains a fixed fraction of pivot moves costs `O(N³)`: with
-      the default probabilities, a sweep takes 1.2 ms for 125 beads but 2.0 s
+      step that contains a fixed fraction of pivot moves costs `O(N³)`: with
+      the default probabilities, a step takes 1.2 ms for 125 beads but 2.0 s
       for 2000, while without pivot moves it goes from 0.65 ms to 0.11 s.
       For models of more than a few hundred beads, set the pivot probability to
       zero or to a value of the order of `1/N`.
@@ -63,7 +63,7 @@ julia> x = [SVector{3,Float64}(position(at)) for at in atoms if PDBTools.name(at
 
 julia> sim = SBMSimulation(top, x; temperature=120.0)
 
-julia> traj = simulate!(sim; nsweeps=10^4)
+julia> traj = simulate!(sim; nsteps=10^4)
 ```
 
 """
@@ -315,15 +315,9 @@ function _rollback!(sim::SBMSimulation)
     return sim
 end
 
-"""
-    step!(sim::SBMSimulation)
-
-Attempts a single Monte-Carlo move on `sim`, accepting it with the Metropolis
-criterion. Returns `true` if the move was accepted. The running energy
-`sim.energy` is updated by the energy difference of the accepted moves.
-
-"""
-function step!(sim::SBMSimulation)
+# Attempts one move, of a type drawn from the move probabilities, and returns
+# whether it was accepted. A step of the simulation is `natoms` of these.
+function _attempt_move!(sim::SBMSimulation)
     r = rand(sim.rng)
     p = sim.move_probabilities
     if r < p[1]
@@ -376,22 +370,20 @@ cosolvent_accept!(sim::SBMSimulation{Nothing}) = nothing
 cosolvent_reject!(sim::SBMSimulation{Nothing}) = nothing
 
 """
-    sweep!(sim::SBMSimulation, nsweeps::Integer=1)
+    step!(sim::SBMSimulation, nsteps::Integer=1)
 
-Performs `nsweeps` Monte-Carlo sweeps, each one consisting of as many attempted
-moves as there are beads in the model. Returns `sim`.
+Advances a Monte-Carlo simulation by `nsteps` steps. **One step is as many
+attempted moves as the model has beads**, each accepted or rejected by the
+Metropolis criterion, so that every bead is given one attempt per step on
+average (what the Monte-Carlo literature calls a *sweep*). Returns `sim`.
 
 """
-function sweep!(sim::SBMSimulation, nsweeps::Integer=1)
-    n = natoms(sim.top)
-    for _ in 1:nsweeps, _ in 1:n
-        step!(sim)
+function step!(sim::SBMSimulation, nsteps::Integer=1)
+    for _ in 1:nsteps, _ in 1:natoms(sim.top)
+        _attempt_move!(sim)
     end
     return sim
 end
-
-# The propagation interface shared by the samplers: one step is one sweep here
-propagate!(sim::SBMSimulation, n::Integer) = sweep!(sim, n)
 
 # Reset of the acceptance statistics, after equilibration
 function _reset_statistics!(sim::SBMSimulation)
@@ -402,18 +394,23 @@ end
 
 """
     simulate!(sim::SBMSimulation;
-        nsweeps=10^4, nequil=0, save_positions=10, trajectory_file=nothing,
+        nsteps=10^4, nequil=0, save_positions=10, trajectory_file=nothing,
         adapt=nequil > 0, target_acceptance=0.4, show_progress=false,
     )
 
-Runs `nsweeps` Monte-Carlo sweeps of `sim`, saving a configuration every
-`save_positions` sweeps, and returns a [`Simulation`](@ref) of kind
+Runs `nsteps` Monte-Carlo steps of `sim`, saving a configuration every
+`save_positions` steps, and returns a [`Simulation`](@ref) of kind
 [`SBMSimulationType`](@ref) whose frames are those configurations.
 
-The first `nequil` sweeps are discarded as equilibration. If `adapt` is `true`,
-the maximum displacement and rotation of the moves are adjusted during the
-equilibration to approach `target_acceptance`; no adaptation is done after it,
-so that the production run satisfies detailed balance.
+One step is as many attempted moves as the model has beads: `nsteps=1000` for a
+model of 69 beads is 69000 attempted moves. `nequil` and `save_positions` are
+counted in the same steps.
+
+The first `nequil` steps, run before those `nsteps`, are discarded as
+equilibration. If `adapt` is `true`, the maximum displacement and rotation of
+the moves are adjusted during the equilibration to approach
+`target_acceptance`; no adaptation is done after it, so that the production run
+satisfies detailed balance.
 
 What was sampled is in the frames, and nothing else is stored: the energy, the
 fraction of native contacts, the radius of gyration and the accessible areas
@@ -437,8 +434,8 @@ afterwards instead. An existing file of that name is overwritten.
     `Simulation(top, file; last=n)` -- while an `.xtc` file is not.
 
 !!! note "`save_positions` is what a run costs in memory"
-    A frame of an `N`-bead model costs `24N` bytes, so `nsweeps/save_positions` frames
-    of a 100-bead model at `save_positions=200` over `10⁶` sweeps come to 12 MB per
+    A frame of an `N`-bead model costs `24N` bytes, so `nsteps/save_positions` frames
+    of a 100-bead model at `save_positions=200` over `10⁶` steps come to 12 MB per
     run -- fine for one ladder, 1.4 GB for a campaign of five conditions on 24
     rungs. Set `save_positions` to what the analysis needs: samples closer together
     than the correlation time of the slowest observable add memory and no
@@ -447,7 +444,7 @@ afterwards instead. An existing file of that name is overwritten.
 """
 function simulate!(
     sim::SBMSimulation;
-    nsweeps::Integer=10^4,
+    nsteps::Integer=10^4,
     nequil::Integer=0,
     save_positions::Integer=10,
     trajectory_file::Union{Nothing,AbstractString}=nothing,
@@ -455,19 +452,19 @@ function simulate!(
     target_acceptance::Real=0.4,
     show_progress::Bool=false,
 )
-    _check_sampling(nsweeps, save_positions)
-    progress = Progress(nequil + nsweeps; enabled=show_progress, desc="Running SBM MC: ")
+    _check_sampling(nsteps, save_positions)
+    progress = Progress(nequil + nsteps; enabled=show_progress, desc="Running SBM MC: ")
     # equilibration, with optional adaptation of the move sizes
     nadapt = max(1, nequil ÷ 20)
-    for isweep in 1:nequil
-        sweep!(sim)
-        if adapt && isweep % nadapt == 0
+    for istep in 1:nequil
+        step!(sim)
+        if adapt && istep % nadapt == 0
             _adapt_moves!(sim, target_acceptance)
         end
         next!(progress)
     end
     _reset_statistics!(sim)
-    return _produce!(sim, nsweeps, save_positions, trajectory_file, progress)
+    return _produce!(sim, nsteps, save_positions, trajectory_file, progress)
 end
 
 #
@@ -494,7 +491,7 @@ _adapted_rotation(rotation, crankshaft, pivot, target) =
 @testitem "SBM Monte Carlo" begin
     using MolSimToolkit.StructureBasedModels: energy
     using MolSimToolkit
-    using MolSimToolkit.StructureBasedModels: SBMIndex, total_energy, step!, sweep!,
+    using MolSimToolkit.StructureBasedModels: SBMIndex, total_energy, step!,
         acceptance_ratio, boundary_energy, natoms, boltzmann_constant, temperature!
     using PDBTools
     using LazyArtifacts
@@ -507,7 +504,7 @@ _adapted_rotation(rotation, crankshaft, pivot, target) =
     # The running energy must follow the energy computed from scratch
     sim = SBMSimulation(top, x0; temperature=120.0, seed=1234)
     @test sim.energy ≈ -1.0 * length(top.contacts) atol = 1.0
-    sweep!(sim, 50)
+    step!(sim, 50)
     @test sim.energy ≈ total_energy(sim) rtol = 1e-8
     a = acceptance_ratio(sim)
     @test 0 < a.total < 1
@@ -517,7 +514,7 @@ _adapted_rotation(rotation, crankshaft, pivot, target) =
     # Every move type keeps the running energy consistent
     for p in ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
         s = SBMSimulation(top, x0; temperature=120.0, seed=42, move_probabilities=p)
-        sweep!(s, 20)
+        step!(s, 20)
         @test s.energy ≈ total_energy(s) rtol = 1e-8
     end
 
@@ -531,7 +528,7 @@ _adapted_rotation(rotation, crankshaft, pivot, target) =
     short = StructureBasedModel(x0[1:2], ["ALA", "ALA"])
     for cosolvent in (nothing, SBMCosolvent("urea" => 2.0))
         s = SBMSimulation(short, x0[1:2]; seed=1, cosolvent)
-        sweep!(s, 20)
+        step!(s, 20)
         @test s.energy ≈ total_energy(s) rtol = 1e-8
     end
 
@@ -542,9 +539,9 @@ _adapted_rotation(rotation, crankshaft, pivot, target) =
 
     # Low temperature: the native state is kept; high temperature: it unfolds
     cold = SBMSimulation(top, x0; temperature=50.0, seed=1)
-    traj_cold = simulate!(cold; nsweeps=300, nequil=100, save_positions=10)
+    traj_cold = simulate!(cold; nsteps=300, nequil=100, save_positions=10)
     hot = SBMSimulation(top, x0; temperature=400.0, seed=1)
-    traj_hot = simulate!(hot; nsweeps=300, nequil=100, save_positions=10)
+    traj_hot = simulate!(hot; nsteps=300, nequil=100, save_positions=10)
     @test length(traj_cold) == 30
     qcold = sum(fraction_of_native_contacts(traj_cold)) / length(traj_cold)
     qhot = sum(fraction_of_native_contacts(traj_hot)) / length(traj_hot)
@@ -557,12 +554,12 @@ _adapted_rotation(rotation, crankshaft, pivot, target) =
 
     # Saving positions
     s = SBMSimulation(top, x0; temperature=120.0, seed=7)
-    traj = simulate!(s; nsweeps=20, save_positions=10)
+    traj = simulate!(s; nsteps=20, save_positions=10)
     @test length(traj) == 2
     @test length(positions(first_frame!(traj))) == natoms(top)
 
     # Adaptation changes the move sizes but is confined to the equilibration
     s = SBMSimulation(top, x0; temperature=120.0, seed=3, displacement=5.0)
-    simulate!(s; nsweeps=10, nequil=200, save_positions=10)
+    simulate!(s; nsteps=10, nequil=200, save_positions=10)
     @test s.displacement < 5.0
 end

@@ -3,7 +3,7 @@
 # and restoring it, so that a run killed by a crash, a reboot, or a queue limit
 # can be continued from where it stopped instead of from the beginning.
 #
-# What has to be saved is everything that the next sweep depends on and that
+# What has to be saved is everything that the next step depends on and that
 # cannot be recomputed: the configuration, the velocities of a dynamics, the
 # state of every random number generator, the Monte-Carlo move sizes (which are
 # adapted during equilibration and would otherwise be lost), the running energy
@@ -154,13 +154,13 @@ end
 _hascosolvent(sim) = isnothing(sim.cosolvent) ? Int64(0) : Int64(1)
 
 """
-    write_checkpoint(path, sim; sweep=0, parity=0)
+    write_checkpoint(path, sim; step=0, parity=0)
 
 Writes the complete mutable state of `sim`, which may be an [`SBMSimulation`](@ref),
 an [`SBMDynamics`](@ref) or an [`SBMReplicaExchange`](@ref), to `path`, so that
 the run can be continued later with [`read_checkpoint!`](@ref).
 
-`sweep` is the number of sweeps (or steps, for a dynamics) completed so far: it
+`step` is the number of steps completed so far: it
 is stored in the file and returned by `read_checkpoint!`, which is what lets a
 restarted run know where to pick up. For a replica exchange, `parity` is the
 parity of the next exchange attempt.
@@ -181,22 +181,22 @@ checkpointing leaves the previous checkpoint intact.
 ```julia-repl
 julia> remd = SBMReplicaExchange(top, x0, 130, 210, 16);
 
-julia> write_checkpoint("run.ckp", remd; sweep=100_000)
+julia> write_checkpoint("run.ckp", remd; step=100_000)
 
 julia> info = read_checkpoint!(remd, "run.ckp")
-(sweep = 100000, parity = 0)
+(step = 100000, parity = 0)
 ```
 
 """
 function write_checkpoint(path::AbstractString, sim::Union{SBMSampler,SBMReplicaExchange};
-    sweep::Integer=0, parity::Integer=0,
+    step::Integer=0, parity::Integer=0,
 )
     dir = dirname(abspath(path))
     isdir(dir) || throw(ArgumentError("Cannot write a checkpoint to $path: $dir does not exist."))
     tmp = tempname(dir; cleanup=false)
     try
         open(tmp, "w") do io
-            _write_checkpoint(io, sim, Int64(sweep), Int64(parity))
+            _write_checkpoint(io, sim, Int64(step), Int64(parity))
         end
         mv(tmp, path; force=true)
     catch
@@ -206,14 +206,14 @@ function write_checkpoint(path::AbstractString, sim::Union{SBMSampler,SBMReplica
     return path
 end
 
-function _write_checkpoint(io::IO, sim, sweep::Int64, parity::Int64)
+function _write_checkpoint(io::IO, sim, step::Int64, parity::Int64)
     replicas, temperatures, nexchange = _checkpoint_parts(sim)
     write(io, _CHECKPOINT_MAGIC)
     _wr(io, _CHECKPOINT_VERSION)
     _wr(io, _checkpoint_kind(sim))
     _wr(io, Int64(length(replicas)))
     _wr(io, Int64(natoms(first(replicas).top)))
-    _wr(io, sweep)
+    _wr(io, step)
     _wr(io, parity)
     _wr(io, Int64(nexchange))
     _wr(io, _hascosolvent(first(replicas)))
@@ -245,7 +245,7 @@ _checkpoint_parts(remd::SBMReplicaExchange) = (remd.replicas, remd.temperatures,
     read_checkpoint!(sim, path)
 
 Restores into `sim` the state written to `path` by [`write_checkpoint`](@ref),
-and returns `(; sweep, parity)`, the position in the run at which the checkpoint
+and returns `(; step, parity)`, the position in the run at which the checkpoint
 was taken.
 
 `sim` must be built exactly as the simulation that wrote the file was: same
@@ -303,11 +303,11 @@ function _read_checkpoint!(io::IO, sim, path::AbstractString)
         $path holds $n beads, but this topology has $(natoms(first(replicas).top)).
 
     """))
-    sweep = _rd(io, Int64)
+    step = _rd(io, Int64)
     parity = _rd(io, Int64)
     nex = _rd(io, Int64)
     nex == nexchange || throw(ArgumentError("""\n
-        $path was written with $nex sweeps between exchange attempts, but this
+        $path was written with $nex steps between exchange attempts, but this
         simulation uses $nexchange.
 
     """))
@@ -342,14 +342,13 @@ function _read_checkpoint!(io::IO, sim, path::AbstractString)
         previous checkpoint instead.
 
     """))
-    return (; sweep=Int(sweep), parity=Int(parity))
+    return (; step=Int(step), parity=Int(parity))
 end
 
 @testitem "SBM checkpointing" begin
-    using MolSimToolkit.StructureBasedModels: sweep!, step!
     using MolSimToolkit
     using MolSimToolkit.StructureBasedModels: total_energy, attempt_exchanges!,
-        temperature_ladder, propagate!, write_checkpoint, read_checkpoint!
+        temperature_ladder, step!, write_checkpoint, read_checkpoint!
     using PDBTools
     using LazyArtifacts
     using StaticArrays: SVector
@@ -362,22 +361,22 @@ end
     # --- a single Monte-Carlo simulation: stopping and restarting is the same
     # --- as never having stopped
     whole = SBMSimulation(top, x0; temperature=150.0, seed=7)
-    sweep!(whole, 400)
+    step!(whole, 400)
 
     piece = SBMSimulation(top, x0; temperature=150.0, seed=7)
-    sweep!(piece, 150)
+    step!(piece, 150)
     file = joinpath(dir, "mc.ckp")
-    write_checkpoint(file, piece; sweep=150)
+    write_checkpoint(file, piece; step=150)
     # a fresh object, built the same way, that knows nothing of the run
     restored = SBMSimulation(top, x0; temperature=150.0, seed=7)
     info = read_checkpoint!(restored, file)
-    @test info.sweep == 150
+    @test info.step == 150
     @test info.parity == 0
     @test restored.x == piece.x
     @test restored.energy == piece.energy
     @test restored.displacement == piece.displacement
     @test restored.nattempts == piece.nattempts
-    sweep!(restored, 250)
+    step!(restored, 250)
     @test restored.x == whole.x                 # bit-identical trajectory
     @test restored.energy ≈ total_energy(restored)
     @test restored.nattempts == whole.nattempts
@@ -387,16 +386,16 @@ end
     temperatures = temperature_ladder(140, 170, 4)
     mkremd() = SBMReplicaExchange(top, x0, temperatures; nexchange=5, parallel=false, seed=11)
     ref = mkremd()
-    simulate!(ref; nsweeps=200, nequil=100, save_positions=50)
+    simulate!(ref; nsteps=200, nequil=100, save_positions=50)
     run = mkremd()
-    simulate!(run; nsweeps=200, nequil=100, save_positions=50)
+    simulate!(run; nsteps=200, nequil=100, save_positions=50)
     rfile = joinpath(dir, "remd.ckp")
-    write_checkpoint(rfile, run; sweep=200, parity=1)
+    write_checkpoint(rfile, run; step=200, parity=1)
 
     back = mkremd()
     @test back.replicas[1].displacement != run.replicas[1].displacement  # not yet adapted
     info = read_checkpoint!(back, rfile)
-    @test info == (sweep=200, parity=1)
+    @test info == (step=200, parity=1)
     @test back.nattempts == run.nattempts
     @test back.naccepted == run.naccepted
     for (a, b) in zip(back.replicas, run.replicas)
@@ -409,7 +408,7 @@ end
     for remd in (ref, back)
         for block in 1:10
             for r in remd.replicas
-                propagate!(r, 5)
+                step!(r, 5)
             end
             attempt_exchanges!(remd, block % 2)
         end
@@ -423,23 +422,23 @@ end
     # --- a cosolvent: the burial coordinates are recomputed, not stored
     cos_sim = SBMSimulation(top, x0; temperature=150.0, seed=3,
         cosolvent=SBMCosolvent("urea"; concentration=2.0))
-    sweep!(cos_sim, 200)
+    step!(cos_sim, 200)
     cfile = joinpath(dir, "cos.ckp")
-    write_checkpoint(cfile, cos_sim; sweep=200)
+    write_checkpoint(cfile, cos_sim; step=200)
     cos_back = SBMSimulation(top, x0; temperature=150.0, seed=3,
         cosolvent=SBMCosolvent("urea"; concentration=2.0))
     read_checkpoint!(cos_back, cfile)
     @test cos_back.x == cos_sim.x
     @test cos_back.cosolvent.energy ≈ cos_sim.cosolvent.energy
     @test cos_back.energy ≈ total_energy(cos_back)
-    sweep!(cos_sim, 100); sweep!(cos_back, 100)
+    step!(cos_sim, 100); step!(cos_back, 100)
     @test cos_back.x == cos_sim.x
 
     # --- dynamics: the velocities have to survive too
     dyn = SBMDynamics(top, x0; temperature=150.0, seed=5)
     step!(dyn, 300)
     dfile = joinpath(dir, "md.ckp")
-    write_checkpoint(dfile, dyn; sweep=300)
+    write_checkpoint(dfile, dyn; step=300)
     dyn_back = SBMDynamics(top, x0; temperature=150.0, seed=5)
     read_checkpoint!(dyn_back, dfile)
     @test dyn_back.x == dyn.x
@@ -452,52 +451,52 @@ end
     # --- two is the same as the run done in one go
     sfile = joinpath(dir, "sim.ckp")
     full = mkremd()
-    tfull = simulate!(full; nsweeps=400, nequil=100, save_positions=50)
+    tfull = simulate!(full; nsteps=400, nequil=100, save_positions=50)
     first_half = mkremd()
-    simulate!(first_half; nsweeps=200, nequil=100, save_positions=50,
+    simulate!(first_half; nsteps=200, nequil=100, save_positions=50,
         checkpoint=sfile, checkpoint_every=50)
     second_half = mkremd()
-    thalf = simulate!(second_half; nsweeps=400, nequil=100, save_positions=50,
+    thalf = simulate!(second_half; nsteps=400, nequil=100, save_positions=50,
         checkpoint=sfile, restart=true)
     for (a, b) in zip(second_half.replicas, full.replicas)
         @test a.x == b.x
         @test a.energy == b.energy
     end
     @test second_half.nattempts == full.nattempts
-    # the restarted run holds only what it sampled itself: sweeps 250 to 400
+    # the restarted run holds only what it sampled itself: steps 250 to 400
     @test length(first(thalf)) == 4
     @test length(first(tfull)) == 8
-    @test sbm_trajectory(first(thalf)).sweep == [250, 300, 350, 400]
-    # restarting a run that already reached nsweeps has nothing left to sample
+    @test sbm_trajectory(first(thalf)).step == [250, 300, 350, 400]
+    # restarting a run that already reached nsteps has nothing left to sample
     done = mkremd()
-    @test_throws ArgumentError simulate!(done; nsweeps=400, nequil=100, checkpoint=sfile, restart=true)
-    # nor does one whose remaining sweeps reach no sample, which is found out
+    @test_throws ArgumentError simulate!(done; nsteps=400, nequil=100, checkpoint=sfile, restart=true)
+    # nor does one whose remaining steps reach no sample, which is found out
     # before running them
-    @test_throws ArgumentError simulate!(mkremd(); nsweeps=420, save_positions=50, checkpoint=sfile, restart=true)
+    @test_throws ArgumentError simulate!(mkremd(); nsteps=420, save_positions=50, checkpoint=sfile, restart=true)
     # the frames of the first part are not written over by the next ones: each
     # restart goes to a name of its own, and the same call serves all of them
     tfile = joinpath(dir, "run.dcd")
     cfile2 = joinpath(dir, "run.ckp")
-    for nsweeps in (100, 200, 300)
-        simulate!(mkremd(); nsweeps, save_positions=50, checkpoint=cfile2, restart=true, trajectory_file=tfile)
+    for nsteps in (100, 200, 300)
+        simulate!(mkremd(); nsteps, save_positions=50, checkpoint=cfile2, restart=true, trajectory_file=tfile)
     end
-    sweeps(name) = sbm_trajectory(Simulation(top, joinpath(dir, name))).sweep
-    @test sweeps("run_1.dcd") == [50, 100]
-    @test sweeps("run_restart1_1.dcd") == [150, 200]
-    @test sweeps("run_restart2_4.dcd") == [250, 300]
+    steps(name) = sbm_trajectory(Simulation(top, joinpath(dir, name))).step
+    @test steps("run_1.dcd") == [50, 100]
+    @test steps("run_restart1_1.dcd") == [150, 200]
+    @test steps("run_restart2_4.dcd") == [250, 300]
     # a name that is free is used as given
-    simulate!(mkremd(); nsweeps=400, save_positions=50,
+    simulate!(mkremd(); nsteps=400, save_positions=50,
         checkpoint=cfile2, restart=true, trajectory_file=joinpath(dir, "other.dcd"))
-    @test sweeps("other_1.dcd") == [350, 400]
+    @test steps("other_1.dcd") == [350, 400]
     # restarting from a file that is not there yet starts from the beginning
     fresh = mkremd()
-    simulate!(fresh; nsweeps=400, nequil=100, save_positions=50,
+    simulate!(fresh; nsteps=400, nequil=100, save_positions=50,
         checkpoint=joinpath(dir, "absent.ckp"), restart=true)
     for (a, b) in zip(fresh.replicas, full.replicas)
         @test a.x == b.x
     end
-    @test_throws ArgumentError simulate!(mkremd(); nsweeps=10, save_positions=10, restart=true)
-    @test_throws ArgumentError simulate!(mkremd(); nsweeps=10, save_positions=10, checkpoint=sfile, checkpoint_every=-1)
+    @test_throws ArgumentError simulate!(mkremd(); nsteps=10, save_positions=10, restart=true)
+    @test_throws ArgumentError simulate!(mkremd(); nsteps=10, save_positions=10, checkpoint=sfile, checkpoint_every=-1)
 
     # --- mismatches are caught instead of corrupting the run
     @test_throws ArgumentError read_checkpoint!(SBMDynamics(top, x0), file)
@@ -524,7 +523,7 @@ end
     @test isempty(filter(f -> startswith(f, "jl_"), readdir(dir)))  # no temporary left behind
     # and a write that fails while it is being written leaves none either: the
     # checkpoint is built in a temporary file and moved into place only once
-    @test_throws InexactError write_checkpoint(file, piece; sweep=big(2)^63)
+    @test_throws InexactError write_checkpoint(file, piece; step=big(2)^63)
     @test read(file) == before
     @test isempty(filter(f -> startswith(f, "jl_"), readdir(dir)))
 end

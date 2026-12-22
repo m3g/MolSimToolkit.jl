@@ -111,11 +111,11 @@ end
             remds, batch = build(conds, 4; seed=11, precision=prec)
             # (a) over one exchange interval, which is what `resync!` bounds
             resync!(batch)
-            EXT.sweeps!(batch, 10)
+            EXT.steps!(batch, 10)
             d10 = maximum(abs, EXT.running_energies(batch) .- vec(permutedims(EXT.total_energies(batch))))
             # (b) over a long unresynced stretch
             nsw = 500
-            EXT.sweeps!(batch, nsw)
+            EXT.steps!(batch, nsw)
             nmoves = nsw * natoms(TOP)
             dlong = maximum(abs, EXT.running_energies(batch) .- vec(permutedims(EXT.total_energies(batch))))
             @printf("2. %-7s drift of the accumulated energy: %.2e kJ/mol over one exchange interval, %.2e over %d moves (%.1e per move)\n",
@@ -182,15 +182,15 @@ end
         lad = temperature_ladder(tmin, tmax, nrepl)
 
         cpu = SBMReplicaExchange(TOP, XNAT, lad; nexchange=10, seed=2024, cosolvent=cos)
-        tcpu = @elapsed tc = simulate!(cpu; nsweeps=nprod, nequil, save_positions)
-        @printf("\n4. CPU reference : 1 ladder x %d replicas, %d sweeps in %6.1f s (%7.1f us per replica-sweep)\n",
+        tcpu = @elapsed tc = simulate!(cpu; nsteps=nprod, nequil, save_positions)
+        @printf("\n4. CPU reference : 1 ladder x %d replicas, %d steps in %6.1f s (%7.1f us per replica-step)\n",
                 nrepl, nprod + nequil, tcpu, 1e6 * tcpu / (nprod + nequil) / nrepl)
 
         remds = [SBMReplicaExchange(TOP, XNAT, lad; nexchange=10, seed=3000 + 17i, cosolvent=cos)
                  for i in 1:nlad]
         batch = sbm_gpu_batch(remds; precision=Float32)
-        tg = @elapsed tgt = simulate!(batch; nsweeps=nprod, nequil, save_positions)
-        @printf("   GPU Float32  : %d ladders x %d replicas, %d sweeps in %6.1f s (%7.1f us per replica-sweep)\n",
+        tg = @elapsed tgt = simulate!(batch; nsteps=nprod, nequil, save_positions)
+        @printf("   GPU Float32  : %d ladders x %d replicas, %d steps in %6.1f s (%7.1f us per replica-step)\n",
                 nlad, nrepl, nprod + nequil, tg, 1e6 * tg / (nprod + nequil) / (nlad * nrepl))
 
         for (name, observable, unit) in (("energy", total_energy, "kJ/mol"),
@@ -231,8 +231,8 @@ end
             remds = [SBMReplicaExchange(TOP, XNAT, lad; nexchange=10, seed=4000 + 17i, cosolvent=cos)
                      for i in 1:nlad]
             batch = sbm_gpu_batch(remds; precision=prec)
-            t = @elapsed res[prec] = simulate!(batch; nsweeps=nprod, nequil=5_000, save_positions=50)
-            @printf("\n5. GPU %-7s : %d x %d replicas, %d sweeps in %6.1f s\n", prec, nlad, nrepl, nprod, t)
+            t = @elapsed res[prec] = simulate!(batch; nsteps=nprod, nequil=5_000, save_positions=50)
+            @printf("\n5. GPU %-7s : %d x %d replicas, %d steps in %6.1f s\n", prec, nlad, nrepl, nprod, t)
         end
         @printf("   %8s %12s %12s %12s %12s %12s %12s\n",
                 "T (K)", "<E> F32", "<E> F64", "<Q> F32", "<Q> F64", "<Rg> F32", "<Rg> F64")
@@ -258,7 +258,7 @@ end
                 cosolvent=SBMCosolvent("urea" => 2.0)),
         ]
         run(remds; kargs...) = simulate!(remds; gpu=true, verbose=false,
-            nsweeps=200, nequil=100, save_positions=50, kargs...)
+            nsteps=200, nequil=100, save_positions=50, kargs...)
         frames(s) = [collect(positions(f)) for f in s]
 
         # the seed decides the run: the same one repeats it, another does not
@@ -272,7 +272,7 @@ end
         # what is returned, in the order it was asked for
         @test [title(first(t)) for t in a] == ["none", "urea2"]
         @test [temperature(s) for s in a[2]] == lad
-        @test sbm_trajectory(a[2][3]).sweep == 50:50:200
+        @test sbm_trajectory(a[2][3]).step == 50:50:200
 
         # the CPU objects are left in the state the device reached
         for r in remds, s in r.replicas

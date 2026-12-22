@@ -4,7 +4,7 @@
 # The frames go to an ordinary trajectory file, written by Chemfiles in the
 # format its extension names, so that anything that reads trajectories reads
 # them. What no trajectory format has anywhere to put -- which condition the
-# run was of, at what temperature, with which cosolvent, and at which sweep
+# run was of, at what temperature, with which cosolvent, and at which step
 # each frame was taken -- goes in a small companion file next to it, which is
 # what lets the run be read back as a structure-based model run and not merely
 # as a set of coordinates.
@@ -51,7 +51,7 @@ _cosolvent_from_dict(::Nothing) = nothing
 #
 function _write_metadata(
     trajectory_file::AbstractString, kind::Type{<:AbstractSBMSimulationType},
-    run, cosolvent::Union{Nothing,SBMCosolvent}, sweep::AbstractVector{<:Integer},
+    run, cosolvent::Union{Nothing,SBMCosolvent}, step::AbstractVector{<:Integer},
 )
     metadata = Dict{String,Any}(
         "format" => "MolSimToolkit structure-based model trajectory",
@@ -61,7 +61,7 @@ function _write_metadata(
         "temperature" => run.temperature,
         "cutoff" => run.cutoff,
         "nbeads" => natoms(run.top),
-        "sweep" => sweep,
+        "step" => step,
     )
     isnothing(cosolvent) || (metadata["cosolvent"] = _cosolvent_dict(cosolvent))
     file = sbm_metadata_file(trajectory_file)
@@ -75,7 +75,7 @@ function MolSimToolkit._save_trajectory_metadata(simulation::SBMSimulationResult
     t = sbm_trajectory(simulation)
     return _write_metadata(
         filename, MolSimToolkit.simulation_kind(simulation), t, t.cosolvent,
-        t.sweep[MolSimToolkit.frame_range(simulation)],
+        t.step[MolSimToolkit.frame_range(simulation)],
     )
 end
 
@@ -97,7 +97,7 @@ also how a trajectory that was not written by this package -- a GROMACS run of
 the same model, say -- is given the metadata it never had. Without either, the
 title is empty and the temperature is `NaN`: unknown, rather than quietly
 assumed. The frames of a run that was killed before it finished are numbered
-from 1, since the sweeps they were taken at are written when the run ends.
+from 1, since the steps they were taken at are written when the run ends.
 
 `frames`, `first`, `last`, `step` and `unitcell` have the same meaning as in
 the other constructors of `Simulation`.
@@ -105,7 +105,7 @@ the other constructors of `Simulation`.
 ## Example
 
 ```julia-repl
-julia> s = simulate!(sim; nsweeps=10^5, save_positions=100, trajectory_file="urea4.dcd");
+julia> s = simulate!(sim; nsteps=10^5, save_positions=100, trajectory_file="urea4.dcd");
 
 julia> back = Simulation(top, "urea4.dcd")
 Simulation{SBMSimulationType}
@@ -135,14 +135,14 @@ function MolSimToolkit.Simulation(
         """))
     end
     nframes = MolSimToolkit._nframes(source)
-    sweep = get(metadata, "sweep", nothing)
+    step = get(metadata, "step", nothing)
     trajectory = SBMTrajectory(
         String(something(title, get(metadata, "title", ""))),
         Float64(something(temperature, get(metadata, "temperature", NaN))),
         top,
         something(cosolvent, _cosolvent_from_dict(get(metadata, "cosolvent", nothing)), Some(nothing)),
         Float64(something(cutoff, get(metadata, "cutoff", Inf))),
-        isnothing(sweep) || length(sweep) != nframes ? collect(1:nframes) : collect(Int, sweep),
+        isnothing(step) || length(step) != nframes ? collect(1:nframes) : collect(Int, step),
         source,
     )
     k = isnothing(kind) ? _kind_from_name(get(metadata, "kind", "")) : kind
@@ -168,13 +168,13 @@ end
 # trajectory that is still growing.
 #
 # The companion file is written when the trajectory file is opened, with no
-# sweeps, and again with them when the run ends. A run that is killed then leaves
+# steps, and again with them when the run ends. A run that is killed then leaves
 # frames that say what they are of, and frames written over those of a previous
 # run are never left beside the metadata of that one.
 #
 struct SBMSamples{Kind<:AbstractSBMSimulationType,S<:SBMSampler}
     sampler::S
-    sweep::Vector{Int}
+    step::Vector{Int}
     coordinates::Vector{Vector{SVector{3,Float64}}}
     file::Union{Nothing,String}
     writer::Union{Nothing,MolSimToolkit.TrajectoryWriter}
@@ -194,9 +194,9 @@ end
 _cosolvent_spec(::Nothing) = nothing
 _cosolvent_spec(s::SBMCosolventState) = s.spec
 
-# Records the configuration `x`, sampled at `isweep`
-function _sample!(s::SBMSamples, isweep::Integer, x::AbstractVector)
-    push!(s.sweep, isweep)
+# Records the configuration `x`, sampled at `istep`
+function _sample!(s::SBMSamples, istep::Integer, x::AbstractVector)
+    push!(s.step, istep)
     push!(s.coordinates, copy(x))
     isnothing(s.writer) || MolSimToolkit._write_frame!(s.writer, x)
     return s
@@ -209,7 +209,7 @@ function MolSimToolkit.Simulation(s::SBMSamples{Kind}) where {Kind}
     (; title, temperature, top, cosolvent, cutoff) = s.sampler
     trajectory = SBMTrajectory(
         title, temperature, top, _cosolvent_spec(cosolvent), cutoff,
-        s.sweep, MolSimToolkit.PlainCoordinates(s.coordinates),
+        s.step, MolSimToolkit.PlainCoordinates(s.coordinates),
     )
     simulation = MolSimToolkit.Simulation{Kind}(trajectory)
     isnothing(s.file) || MolSimToolkit._save_trajectory_metadata(simulation, s.file)
@@ -275,7 +275,7 @@ end
     sim = SBMSimulation(top, x0; title="urea4", temperature=150.0, seed=1,
         cosolvent=SBMCosolvent("urea" => 4.0))
     file = joinpath(dir, "urea4.dcd")
-    s = simulate!(sim; nsweeps=400, save_positions=100, trajectory_file=file)
+    s = simulate!(sim; nsteps=400, save_positions=100, trajectory_file=file)
     @test isfile(file)
     @test isfile(sbm_metadata_file(file))
 
@@ -284,7 +284,7 @@ end
     @test length(back) == length(s) == 4
     @test title(back) == "urea4"
     @test temperature(back) == 150.0
-    @test sbm_trajectory(back).sweep == sbm_trajectory(s).sweep == [100, 200, 300, 400]
+    @test sbm_trajectory(back).step == sbm_trajectory(s).step == [100, 200, 300, 400]
     @test sbm_trajectory(back).cosolvent.components == [("urea" => 4.0)]
     # the analyses give the same answers on the file as on the frames in memory
     @test fraction_of_native_contacts(back) ≈ fraction_of_native_contacts(s)
@@ -308,7 +308,7 @@ end
     bare = Simulation(top, file)
     @test title(bare) == ""
     @test isnan(temperature(bare))
-    @test sbm_trajectory(bare).sweep == [1, 2, 3, 4]
+    @test sbm_trajectory(bare).step == [1, 2, 3, 4]
     named = Simulation(top, file; title="urea4", temperature=150.0,
         cosolvent=SBMCosolvent("urea" => 4.0), kind=SBMReplicaExchangeType)
     @test title(named) == "urea4"
@@ -323,7 +323,7 @@ end
     ramp = range(140.0, 170.0, 4)
     remd = SBMReplicaExchange(top, x0, ramp; title="none", nexchange=5, parallel=false, seed=1)
     stem = joinpath(dir, "ladder.dcd")
-    rungs = simulate!(remd; nsweeps=100, save_positions=50, trajectory_file=stem)
+    rungs = simulate!(remd; nsteps=100, save_positions=50, trajectory_file=stem)
     @test all(isfile(joinpath(dir, "ladder_$k.dcd")) for k in 1:4)
     r2 = Simulation(top, joinpath(dir, "ladder_2.dcd"))
     @test temperature(r2) == ramp[2]
@@ -335,14 +335,14 @@ end
         SBMReplicaExchange(top, x0, ramp; title="urea4", nexchange=5, parallel=false, seed=2,
             cosolvent=SBMCosolvent("urea" => 4.0)),
     ]
-    simulate!(scan; nsweeps=100, save_positions=50, trajectory_file=joinpath(dir, "scan.dcd"))
+    simulate!(scan; nsteps=100, save_positions=50, trajectory_file=joinpath(dir, "scan.dcd"))
     @test isfile(joinpath(dir, "scan_none_1.dcd"))
     @test isfile(joinpath(dir, "scan_urea4_4.dcd"))
     @test title(Simulation(top, joinpath(dir, "scan_urea4_4.dcd"))) == "urea4"
 
     # two ladders of the same title would write to the same files
     twice = [SBMReplicaExchange(top, x0, ramp; title="urea4", parallel=false) for _ in 1:2]
-    @test_throws ArgumentError simulate!(twice; nsweeps=100, trajectory_file=joinpath(dir, "twice.dcd"))
+    @test_throws ArgumentError simulate!(twice; nsteps=100, trajectory_file=joinpath(dir, "twice.dcd"))
     @test !any(startswith("twice"), readdir(dir))
 
     # a run that never gets to its end says what it was of, and does not inherit
@@ -360,13 +360,13 @@ end
     @test sbm_trajectory(killed).cutoff == Inf
     @test length(killed) == 1
 
-    # the frames of a subset keep the sweeps they were taken at
+    # the frames of a subset keep the steps they were taken at
     part = joinpath(dir, "part.dcd")
     save_trajectory(Simulation(sbm_trajectory(s); step=2), part)
-    @test sbm_trajectory(Simulation(top, part)).sweep == [100, 300]
+    @test sbm_trajectory(Simulation(top, part)).step == [100, 300]
 
     # and nothing is written when no file is asked for
     before = length(readdir(dir))
-    simulate!(SBMSimulation(top, x0; seed=1); nsweeps=100, save_positions=50)
+    simulate!(SBMSimulation(top, x0; seed=1); nsteps=100, save_positions=50)
     @test length(readdir(dir)) == before
 end

@@ -33,10 +33,13 @@ configuration `x0`. Run it with [`simulate!`](@ref).
   returns, and is what names the files written from them. In a campaign of
   several ladders it is what tells them apart afterwards, so set it: `"urea4"`,
   `"tmao2"`.
-- `nexchange`: number of sweeps between exchange attempts (default: `10`).
+- `nexchange`: number of steps of each replica between exchange attempts
+  (default: `10`).
 - `sampler`: the sampler each replica is built with, [`SBMSimulation`](@ref) (the
-  default) or [`SBMDynamics`](@ref). With the dynamics, a "sweep" is a time step
-  everywhere below, so `nexchange` should be correspondingly larger.
+  default) or [`SBMDynamics`](@ref). It defines what a step is: as many
+  attempted moves as there are beads for the first, one time step for the
+  second. A time step changes the configuration much less, so with the dynamics
+  `nexchange` should be correspondingly larger.
 - `parallel`: run the replicas in parallel (default: `true`; requires starting
   Julia with multiple threads to have any effect).
 - `seed`: seed of the random number generator of the exchanges, from which the
@@ -56,7 +59,7 @@ julia> x = [SVector{3,Float64}(position(at)) for at in atoms if PDBTools.name(at
 
 julia> remd = SBMReplicaExchange(top, x, 100, 250, 8)
 
-julia> trajectories = simulate!(remd; nsweeps=10^4, nequil=10^3)
+julia> trajectories = simulate!(remd; nsteps=10^4, nequil=10^3)
 ```
 
 """
@@ -162,7 +165,7 @@ function Base.show(io::IO, ::MIME"text/plain", remd::SBMReplicaExchange)
     print(io, chomp("""
     SBMReplicaExchange$(_title_label(remd.title)) with $(nreplicas(remd)) replicas of $(natoms(first(remd.replicas).top)) beads.
         temperatures: $(round.(remd.temperatures; digits=2))
-        sweeps between exchange attempts: $(remd.nexchange)
+        steps between exchange attempts: $(remd.nexchange)
         exchange attempts: $(sum(remd.nattempts))
         exchange ratios: $(round.(r; digits=3))
     """))
@@ -273,15 +276,15 @@ function occupancy_matrix(remd::SBMReplicaExchange)
     return p
 end
 
-# Run `nsweeps` sweeps of every replica, in parallel if requested
-function _sweep_replicas!(remd::SBMReplicaExchange, nsweeps::Integer)
+# Run `nsteps` steps of every replica, in parallel if requested
+function _step_replicas!(remd::SBMReplicaExchange, nsteps::Integer)
     if remd.parallel && Threads.nthreads() > 1
         Threads.@threads for ireplica in eachindex(remd.replicas)
-            propagate!(remd.replicas[ireplica], nsweeps)
+            step!(remd.replicas[ireplica], nsteps)
         end
     else
         for replica in remd.replicas
-            propagate!(replica, nsweeps)
+            step!(replica, nsteps)
         end
     end
     return remd
@@ -289,17 +292,20 @@ end
 
 """
     simulate!(remd::SBMReplicaExchange;
-        nsweeps=10^4, nequil=0, save_positions=10, trajectory_file=nothing,
+        nsteps=10^4, nequil=0, save_positions=10, trajectory_file=nothing,
         adapt=nequil > 0, target_acceptance=0.4, show_progress=false,
         checkpoint=nothing, checkpoint_every=0, restart=false,
     )
 
-Runs a replica-exchange Monte-Carlo simulation of `nsweeps` sweeps per replica,
-attempting exchanges between neighboring replicas every `remd.nexchange` sweeps,
+Runs a replica-exchange simulation of `nsteps` steps per replica, attempting exchanges between neighboring replicas every `remd.nexchange` steps,
 and returns a vector of [`Simulation`](@ref) of kind
 [`SBMReplicaExchangeType`](@ref), one per temperature, in the order of
 `remd.temperatures`. Each is a sample of the canonical ensemble at the
 temperature of its rung.
+
+Everything is counted in steps of a replica (see [`SBMReplicaExchange`](@ref)),
+and never in exchanges: `nsteps=1000` with `nexchange=10` makes 100 rounds of
+exchange attempts.
 
 The arguments have the same meaning as in the single-temperature
 [`simulate!`](@ref) method. The exchange statistics, and the record that
@@ -313,16 +319,16 @@ companion file, so a rung read back knows which one it is.
 
 ## Checkpointing
 
-Pass `checkpoint` a file name and `checkpoint_every` a number of sweeps to save
+Pass `checkpoint` a file name and `checkpoint_every` a number of steps to save
 the state of the run as it goes, with [`write_checkpoint`](@ref). A checkpoint
 is also written when the production ends. The equilibration is not checkpointed.
 
 With `restart=true`, and if that file exists, the state is read back with
 [`read_checkpoint!`](@ref), the equilibration is skipped, and the run continues
-from the sweep at which the checkpoint was taken until `nsweeps` is reached.
+from the step at which the checkpoint was taken until `nsteps` is reached.
 The returned simulations then hold only the frames sampled after the restart:
 the ones from before it are in whatever the first run did with them, and a
-checkpoint that has already reached `nsweeps` is an error rather than a run of
+checkpoint that has already reached `nsteps` is an error rather than a run of
 no frames.
 
 With `trajectory_file`, a restart does not write over the frames of the run it
@@ -330,7 +336,7 @@ continues: if the files exist, it adds `restart1` to the name, then `restart2`,
 and so on, so that `"run.dcd"` gives `run_1.dcd` and the rest at first and
 `run_restart1_1.dcd` and the rest when continued. The frames of two consecutive
 parts may overlap, because the first one kept sampling after its last
-checkpoint; `sbm_trajectory(simulation).sweep` tells where.
+checkpoint; `sbm_trajectory(simulation).step` tells where.
 
 If `restart=true` and the file does not exist, the run starts from the
 beginning, equilibration included, which is what makes a single script usable
@@ -339,7 +345,7 @@ both for the first launch and for every continuation of it.
 """
 function simulate!(
     remd::SBMReplicaExchange;
-    nsweeps::Integer=10^4,
+    nsteps::Integer=10^4,
     nequil::Integer=0,
     save_positions::Integer=10,
     trajectory_file::Union{Nothing,AbstractString}=nothing,
@@ -350,27 +356,27 @@ function simulate!(
     checkpoint_every::Integer=0,
     restart::Bool=false,
 )
-    _check_sampling(nsweeps, save_positions)
+    _check_sampling(nsteps, save_positions)
     checkpoint_every >= 0 || throw(ArgumentError("checkpoint_every must not be negative, got $checkpoint_every"))
     if restart && isnothing(checkpoint)
         throw(ArgumentError("restart=true needs a checkpoint file name in `checkpoint`."))
     end
     files = _rung_files(trajectory_file, nreplicas(remd))
     parity = 0
-    isweep = 0
+    istep = 0
     resuming = restart && isfile(checkpoint)
     if resuming
-        (; sweep, parity) = read_checkpoint!(remd, checkpoint)
-        isweep = sweep
-        isweep < nsweeps || throw(ArgumentError("""\n
-            The checkpoint in $checkpoint is already at sweep $isweep, so a run of
-            $nsweeps sweeps has nothing left to sample. Raise `nsweeps` to continue it.
+        (; step, parity) = read_checkpoint!(remd, checkpoint)
+        istep = step
+        istep < nsteps || throw(ArgumentError("""\n
+            The checkpoint in $checkpoint is already at step $istep, so a run of
+            $nsteps steps has nothing left to sample. Raise `nsteps` to continue it.
 
         """))
-        _check_sampling(nsweeps, save_positions, isweep)
+        _check_sampling(nsteps, save_positions, istep)
         files = _restart_files(trajectory_file, nreplicas(remd))
     end
-    progress = Progress((resuming ? 0 : nequil) + nsweeps - isweep;
+    progress = Progress((resuming ? 0 : nequil) + nsteps - istep;
         enabled=show_progress, desc="Running SBM REMD: ")
     nadapt = max(1, nequil ÷ 20)
     # equilibration: skipped on a restart, since the state read back is already
@@ -379,7 +385,7 @@ function simulate!(
         iequil = 0
         while iequil < nequil
             n = min(remd.nexchange, nequil - iequil)
-            _sweep_replicas!(remd, n)
+            _step_replicas!(remd, n)
             iequil += n
             attempt_exchanges!(remd, parity)
             parity += 1
@@ -394,34 +400,34 @@ function simulate!(
     end
     # production, in stretches that end at the next exchange attempt, at the next
     # sample, or at the end of the run, whichever comes first
-    until_next(period) = period - isweep % period
-    last_checkpoint = isweep
+    until_next(period) = period - istep % period
+    last_checkpoint = istep
     samples = [
         SBMSamples{SBMReplicaExchangeType}(replica, file)
         for (replica, file) in zip(remd.replicas, files)
     ]
     try
-        while isweep < nsweeps
-            n = min(until_next(remd.nexchange), until_next(save_positions), nsweeps - isweep)
-            _sweep_replicas!(remd, n)
-            isweep += n
-            if isweep % remd.nexchange == 0
+        while istep < nsteps
+            n = min(until_next(remd.nexchange), until_next(save_positions), nsteps - istep)
+            _step_replicas!(remd, n)
+            istep += n
+            if istep % remd.nexchange == 0
                 attempt_exchanges!(remd, parity)
                 parity += 1
             end
-            if isweep % save_positions == 0
+            if istep % save_positions == 0
                 for (s, replica) in zip(samples, remd.replicas)
-                    _sample!(s, isweep, replica.x)
+                    _sample!(s, istep, replica.x)
                 end
             end
-            if !isnothing(checkpoint) && checkpoint_every > 0 && isweep - last_checkpoint >= checkpoint_every
-                write_checkpoint(checkpoint, remd; sweep=isweep, parity)
-                last_checkpoint = isweep
+            if !isnothing(checkpoint) && checkpoint_every > 0 && istep - last_checkpoint >= checkpoint_every
+                write_checkpoint(checkpoint, remd; step=istep, parity)
+                last_checkpoint = istep
             end
             next!(progress; step=n)
         end
-        if !isnothing(checkpoint) && isweep > last_checkpoint
-            write_checkpoint(checkpoint, remd; sweep=isweep, parity)
+        if !isnothing(checkpoint) && istep > last_checkpoint
+            write_checkpoint(checkpoint, remd; step=istep, parity)
         end
     finally
         foreach(close, samples)
@@ -474,7 +480,7 @@ end
 
     @test_throws ArgumentError SBMReplicaExchange(top, x0, temperatures; nexchange=0)
 
-    trajectories = simulate!(remd; nsweeps=1000, nequil=200, save_positions=50)
+    trajectories = simulate!(remd; nsteps=1000, nequil=200, save_positions=50)
     @test length(trajectories) == 4
     @test all(length(t) == 20 for t in trajectories)
     @test all(t isa Simulation{SBMReplicaExchangeType} for t in trajectories)
@@ -558,11 +564,11 @@ end
     next = SBMReplicaExchange(top, x0, temperatures; parallel=false, seed=4)
     @test allunique([copy(r.rng) for remd in (fresh, next) for r in remd.replicas])
 
-    # samples are taken at the sweep they are labelled with, also when that is
+    # samples are taken at the step they are labelled with, also when that is
     # not a multiple of the exchange interval
     odd = SBMReplicaExchange(top, x0, temperatures; nexchange=10, parallel=false, seed=5)
-    sampled = first(simulate!(odd; nsweeps=24, save_positions=4))
-    @test sbm_trajectory(sampled).sweep == 4:4:24
+    sampled = first(simulate!(odd; nsteps=24, save_positions=4))
+    @test sbm_trajectory(sampled).step == 4:4:24
     @test allunique([collect(positions(frame)) for frame in sampled])
     @test length(odd.exchange_history) == 2
     @test sum(first(odd.replicas).nattempts) == 24 * length(x0)
@@ -583,14 +589,14 @@ end
     # A title is optional, and its absence is what it was before it existed.
     plain = SBMSimulation(top, x0; temperature=140.0, seed=1)
     @test plain.title == ""
-    @test title(simulate!(plain; nsweeps=100, save_positions=50)) == ""
+    @test title(simulate!(plain; nsteps=100, save_positions=50)) == ""
     @test occursin("SBMTrajectory with",
-        repr(MIME"text/plain"(), sbm_trajectory(simulate!(plain; nsweeps=100, save_positions=50))))
+        repr(MIME"text/plain"(), sbm_trajectory(simulate!(plain; nsteps=100, save_positions=50))))
 
     # Given one, it reaches the trajectory: that is the whole point of it, since
     # the trajectory is all the caller still holds when it comes time to write.
     sim = SBMSimulation(top, x0; title="urea4", temperature=140.0, seed=1)
-    traj = simulate!(sim; nsweeps=100, save_positions=50)
+    traj = simulate!(sim; nsteps=100, save_positions=50)
     @test title(traj) == "urea4"
     @test occursin("SBMTrajectory \"urea4\"", repr(MIME"text/plain"(), sbm_trajectory(traj)))
     @test occursin("SBM run \"urea4\"", repr(MIME"text/plain"(), traj))
@@ -606,7 +612,7 @@ end
     @test remd.title == "urea4"
     @test all(r.title == "urea4" for r in remd.replicas)
     @test occursin("SBMReplicaExchange \"urea4\"", repr(MIME"text/plain"(), remd))
-    trajs = simulate!(remd; nsweeps=100, save_positions=50)
+    trajs = simulate!(remd; nsteps=100, save_positions=50)
     @test all(title(t) == "urea4" for t in trajs)
     @test [temperature(t) for t in trajs] == collect(ramp)
 
@@ -622,6 +628,6 @@ end
         SBMReplicaExchange(top, x0, ramp; title="urea4", parallel=false, seed=2,
             cosolvent=SBMCosolvent("urea" => 4.0)),
     ]
-    out = simulate!(scan; nsweeps=100, save_positions=50)
+    out = simulate!(scan; nsteps=100, save_positions=50)
     @test [title(first(t)) for t in out] == ["none", "urea4"]
 end

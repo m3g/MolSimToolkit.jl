@@ -3,7 +3,7 @@
 # (`SBMSimulation`) and Langevin dynamics (`SBMDynamics`). Both carry a model
 # (`top`, `index`, `cutoff`, `cosolvent`), a configuration `x` with its running
 # `energy`, a `title`, and a `temperature` with the corresponding `β`, and both
-# advance through `propagate!(sampler, n)`. That is all replica exchange,
+# advance through `step!(sampler, n)`. That is all replica exchange,
 # checkpointing and the recording of a run need of them.
 #
 
@@ -78,7 +78,7 @@ _title_label(title::AbstractString) = isempty(title) ? "" : " \"$title\""
 function _check_sampling(nsteps::Integer, save_positions::Integer, done::Integer=0)
     save_positions >= 1 || throw(ArgumentError("save_positions must be at least 1, got $save_positions"))
     nsteps ÷ save_positions > done ÷ save_positions || throw(ArgumentError("""\n
-        Sampling every $save_positions sweeps from sweep $done to $nsteps would take no sample
+        Sampling every $save_positions steps from step $done to $nsteps would take no sample
         at all, and a simulation of no frames is nothing to return. Lower `save_positions`
         or raise the length of the run.
 
@@ -94,7 +94,7 @@ function _produce!(
     samples = SBMSamples{SBMSimulationType}(sampler, trajectory_file)
     try
         for istep in 1:nsteps
-            propagate!(sampler, 1)
+            step!(sampler, 1)
             istep % save_positions == 0 && _sample!(samples, istep, sampler.x)
             next!(progress)
         end

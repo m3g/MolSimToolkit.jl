@@ -1,8 +1,8 @@
 #
 # `simulate!` for a GPU batch, and the write-back into the CPU objects.
 #
-# The loop mirrors `simulate!(::SBMReplicaExchange)` sweep for sweep: blocks of
-# `nexchange` sweeps, an exchange attempt after each block with alternating
+# The loop mirrors `simulate!(::SBMReplicaExchange)` step for step: blocks of
+# `nexchange` steps, an exchange attempt after each block with alternating
 # parity, adaptation of the move sizes during the equilibration, and a sample at
 # every multiple of `save_positions`. The one addition is `resync!` before each
 # exchange, which recomputes the running energy and the burial coordinates
@@ -11,7 +11,7 @@
 
 function SBM.simulate!(
     b::SBMCUDABatch{T};
-    nsweeps::Integer=10^4,
+    nsteps::Integer=10^4,
     nequil::Integer=0,
     save_positions::Integer=10,
     # one name per ladder, to which the rung indices are added
@@ -22,14 +22,14 @@ function SBM.simulate!(
     resync_every::Integer=1,
 ) where {T}
     nex = b.nexchange
-    SBM._check_sampling(nsweeps, save_positions)
+    SBM._check_sampling(nsteps, save_positions)
     save_positions % nex == 0 || throw(ArgumentError("""\n
         On the GPU a sample can only be taken at an exchange boundary, so
         `save_positions` ($save_positions) must be a multiple of `nexchange` ($nex).
 
     """))
     resync_every >= 1 || throw(ArgumentError("`resync_every` must be at least 1, got $resync_every."))
-    progress = SBM.Progress(nequil + nsweeps;
+    progress = SBM.Progress(nequil + nsteps;
         enabled=show_progress, desc="Running SBM REMD on the GPU: ")
     nadapt = max(1, nequil ÷ 20)
     iblock = 0
@@ -38,7 +38,7 @@ function SBM.simulate!(
     iequil = 0
     while iequil < nequil
         n = min(nex, nequil - iequil)
-        _sweeps!(b, n)
+        _steps!(b, n)
         iequil += n
         iblock += 1
         _before_exchange!(b, iblock, resync_every)
@@ -62,18 +62,18 @@ function SBM.simulate!(
         for (remd, stem) in zip(b.remds, trajectory_files)
         for (replica, file) in zip(remd.replicas, SBM._rung_files(stem, b.nrepl))
     ]
-    isweep = 0
+    istep = 0
     try
-        while isweep < nsweeps
-            n = min(nex, nsweeps - isweep)
-            _sweeps!(b, n)
-            isweep += n
-            isweep % nex == 0 || break # the last interval may be incomplete
+        while istep < nsteps
+            n = min(nex, nsteps - istep)
+            _steps!(b, n)
+            istep += n
+            istep % nex == 0 || break # the last interval may be incomplete
             iblock += 1
             _before_exchange!(b, iblock, resync_every)
             _exchange!(b)
-            if isweep % save_positions == 0
-                foreach((s, x) -> SBM._sample!(s, isweep, x), samples, _positions(b))
+            if istep % save_positions == 0
+                foreach((s, x) -> SBM._sample!(s, istep, x), samples, _positions(b))
             end
             SBM.next!(progress; step=n)
         end
@@ -218,15 +218,15 @@ before resyncing.
 running_energies(b::SBMCUDABatch) = Array(b.ENE)
 
 """
-    sweeps!(batch, n)
+    steps!(batch, n)
 
-Advances every replica of a GPU `batch` by `n` Monte-Carlo sweeps, with no
+Advances every replica of a GPU `batch` by `n` Monte-Carlo steps, with no
 exchange attempt, no resync and no sampling. Exposed for testing and for
 callers that drive the schedule themselves; ordinary runs should use
 [`simulate!`](@ref).
 
 """
-sweeps!(b::SBMCUDABatch, n::Integer) = _sweeps!(b, n)
+steps!(b::SBMCUDABatch, n::Integer) = _steps!(b, n)
 
 """
     exchange_decide!(batch, parity)

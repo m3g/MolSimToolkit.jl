@@ -30,7 +30,7 @@ using ProgressMeter: Progress, next!
 
 # What a user of this module does: build a model, build a simulation of it,
 # run it, read the trajectories. Everything that only the implementation or a
-# development script needs -- the energy and force kernels, the move and sweep
+# development script needs -- the energy and force kernels, the move and step
 # primitives, the checkpoint readers and writers, the GPU batch, the
 # coarse-grained accessibility internals -- is reachable as
 # `StructureBasedModels.name` and is not exported.

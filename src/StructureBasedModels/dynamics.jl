@@ -196,9 +196,6 @@ function step!(dyn::SBMDynamics, nsteps::Integer=1)
     return dyn
 end
 
-# The propagation interface shared by the samplers
-propagate!(dyn::SBMDynamics, n::Integer) = step!(dyn, n)
-
 # The dynamics has no move sizes to adapt, and no acceptance statistics
 _adapt_moves!(dyn::SBMDynamics, _) = dyn
 _reset_statistics!(dyn::SBMDynamics) = dyn
@@ -241,10 +238,10 @@ end
 _after_exchange!(dyn::SBMDynamics) = (_forces!(dyn); nothing)
 
 @testitem "SBM dynamics" begin
-    using MolSimToolkit.StructureBasedModels: energy, sweep!, temperature_ladder
+    using MolSimToolkit.StructureBasedModels: energy, temperature_ladder
     using MolSimToolkit
     using MolSimToolkit.StructureBasedModels: step!, kinetic_energy, total_energy,
-        instantaneous_temperature, boltzmann_constant, temperature!, propagate!
+        instantaneous_temperature, boltzmann_constant, temperature!
     using PDBTools
     using LazyArtifacts
     using StaticArrays: SVector
@@ -292,18 +289,18 @@ _after_exchange!(dyn::SBMDynamics) = (_forces!(dyn); nothing)
     step!(md, 20000)
     Qmd = [(step!(md, 50); fraction_of_native_contacts(top, md.x)) for _ in 1:1000]
     mc = SBMSimulation(top, x; temperature=130.0, seed=6)
-    simulate!(mc; nsweeps=200, nequil=2000, save_positions=200)
-    Qmc = [(sweep!(mc, 5); fraction_of_native_contacts(top, mc.x)) for _ in 1:1000]
+    simulate!(mc; nsteps=200, nequil=2000, save_positions=200)
+    Qmc = [(step!(mc, 5); fraction_of_native_contacts(top, mc.x)) for _ in 1:1000]
     @test mean(Qmd) ≈ mean(Qmc) atol = 0.03
 
     # the dynamics can be used as the sampler of a replica exchange
     remd = SBMReplicaExchange(top, x, temperature_ladder(140.0, 170.0, 4);
         sampler=SBMDynamics, nexchange=200, parallel=false, seed=7, dt=0.005)
-    trajs = simulate!(remd; nsweeps=20000, nequil=2000, save_positions=1000)
+    trajs = simulate!(remd; nsteps=20000, nequil=2000, save_positions=1000)
     @test length(trajs) == 4
     @test all(t -> length(t) == 20, trajs)
     @test sum(remd.naccepted) > 0
-    @test propagate!(remd.replicas[1], 10) === remd.replicas[1]
+    @test step!(remd.replicas[1], 10) === remd.replicas[1]
 
     # the driver: equilibration first, then one sample every `save_positions` steps
     sd = SBMDynamics(top, x; temperature=150.0, dt=0.005, seed=8)
@@ -311,7 +308,7 @@ _after_exchange!(dyn::SBMDynamics) = (_forces!(dyn); nothing)
     @test traj isa Simulation{SBMSimulationType}
     @test length(traj) == 20
     @test temperature(traj) == 150.0
-    @test sbm_trajectory(traj).sweep == collect(100:100:2000)
+    @test sbm_trajectory(traj).step == collect(100:100:2000)
     @test sd.nsteps == 2500
     @test all(isfinite, total_energy(traj))
     @test_throws ArgumentError simulate!(sd; nsteps=10, save_positions=0)

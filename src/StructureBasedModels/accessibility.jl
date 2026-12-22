@@ -795,7 +795,7 @@ end
     using MolSimToolkit.StructureBasedModels: energy
     using MolSimToolkit
     using MolSimToolkit.StructureBasedModels: SBMAccessibility, SBMAccessibilityParameters,
-        accessible_areas, virtual_cb, _switch, total_energy, sweep!, natoms,
+        accessible_areas, virtual_cb, _switch, total_energy, step!, natoms,
         _init_cosolvent, _cosolvent_energy, _cosolvent_label
     using PDBTools
     using LazyArtifacts
@@ -907,7 +907,7 @@ end
     let mix = SBMCosolvent("urea" => 4.0, "tmao" => 2.0),
         sim = SBMSimulation(top, x; temperature=170.0, seed=7, cosolvent=mix)
         @test sim.energy ≈ total_energy(sim) rtol = 1e-8
-        sweep!(sim, 20)
+        step!(sim, 20)
         @test sim.energy ≈ total_energy(sim) rtol = 1e-6
         fresh = _init_cosolvent(mix, top, sim.x)
         @test sim.cosolvent.energy ≈ fresh.energy rtol = 1e-6
@@ -922,7 +922,7 @@ end
             cosolvent=SBMCosolvent(cosolvent; concentration=2.0))
         e0 = sim.energy
         @test e0 ≈ total_energy(sim) rtol = 1e-8
-        sweep!(sim, 20)
+        step!(sim, 20)
         @test sim.energy ≈ total_energy(sim) rtol = 1e-6
         # the cached state matches a state built from the current positions
         fresh = _init_cosolvent(SBMCosolvent(cosolvent; concentration=2.0), top, sim.x)
@@ -944,7 +944,7 @@ end
     for p in ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
         sim = SBMSimulation(top, x; temperature=170.0, seed=9, move_probabilities=p,
             cosolvent=SBMCosolvent("urea"))
-        sweep!(sim, 10)
+        step!(sim, 10)
         @test sim.energy ≈ total_energy(sim) rtol = 1e-6
     end
 
@@ -984,7 +984,7 @@ end
     using MolSimToolkit.StructureBasedModels: _exchange_cosolvent!
     a = SBMSimulation(top, x; temperature=150.0, seed=11, cosolvent=SBMCosolvent("urea"; concentration=2.0))
     b = SBMSimulation(top, x; temperature=190.0, seed=12, cosolvent=SBMCosolvent("urea"; concentration=2.0))
-    sweep!(a, 50); sweep!(b, 50)
+    step!(a, 50); step!(b, 50)
     ea, eb = a.cosolvent.energy, b.cosolvent.energy
     nbb_a = copy(a.cosolvent.nbb)
     _exchange_cosolvent!(a.cosolvent, b.cosolvent)
@@ -993,7 +993,7 @@ end
     @test b.cosolvent.nbb == nbb_a
 
     c = SBMSimulation(top, x; temperature=190.0, seed=13, cosolvent=SBMCosolvent("urea"; concentration=4.0))
-    sweep!(c, 50)
+    step!(c, 50)
     _exchange_cosolvent!(a.cosolvent, c.cosolvent)
     @test a.cosolvent.energy ≈ _cosolvent_energy(a.cosolvent) rtol = 1e-10
     @test c.cosolvent.energy ≈ _cosolvent_energy(c.cosolvent) rtol = 1e-10

@@ -371,12 +371,12 @@ resync_shmem_bytes(nb, nt) = sizeof(Float64) * resync_shmem_floats(nb, nt)
 
 # ------------------------------------------------------------------ MC kernel
 #
-# `nsweeps` sweeps of every replica, one block each. A sweep is `nb` attempted
+# `nsteps` steps of every replica, one block each. A step is `nb` attempted
 # moves, as on the CPU.
 #
 function _kernel_mc!(X, CB, NBB, NSC, RNG, ENE, BETA, DISP, ROT, NACC, NATT, COND,
                      cbb, csc, Ai, Af, mask, L::SBMLayout, P::SBMPhys{T},
-                     nsweeps::Int32, maxm::Int32) where {T}
+                     nsteps::Int32, maxm::Int32) where {T}
     r = blockIdx().x
     tid = Int(threadIdx().x)
     nt = Int(blockDim().x)
@@ -424,7 +424,7 @@ function _kernel_mc!(X, CB, NBB, NSC, RNG, ENE, BETA, DISP, ROT, NACC, NATT, CON
     end
     sync_threads()
 
-    for _sw in Int32(1):nsweeps, _mv in Int32(1):nb
+    for _sw in Int32(1):nsteps, _mv in Int32(1):nb
         # ---------------- thread 1 draws the move ----------------
         if tid == 1
             @inbounds begin
@@ -648,7 +648,7 @@ end
 # incrementally: the virtual Cβ positions, the two burial coordinates and the
 # total energy. Instantiated in Float64 and called before every exchange, this
 # is what bounds the error of a single-precision inner loop -- no derived
-# quantity is ever carried for more than `nexchange` sweeps, and the exchange
+# quantity is ever carried for more than `nexchange` steps, and the exchange
 # criterion itself is always evaluated on an exact energy.
 #
 # Mirrors `energy_components` + `burial!` + `_cosolvent_energy`.

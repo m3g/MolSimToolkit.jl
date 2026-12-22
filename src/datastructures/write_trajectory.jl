@@ -96,7 +96,7 @@ file is overwritten, except the one the simulation itself is reading its frames
 from, which is an error.
 
 For a simulation produced by a structure-based model run, the condition the run
-was of -- its title, temperature, cosolvent and the sweep of each frame -- is
+was of -- its title, temperature, cosolvent and the step of each frame -- is
 written alongside the frames in a small companion file, since no trajectory
 format has anywhere to put it; see the structure-based models documentation.
 

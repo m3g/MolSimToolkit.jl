@@ -83,9 +83,27 @@ bond length exactly, and is the efficient move of a model with stiff bonds; the
 single-bead displacements are the only moves that change the bond lengths, and
 are needed for ergodicity.
 
+!!! note "What a step is"
+    The length of every run is given in steps (`nsteps`), and so are `nequil`,
+    `save_positions`, `nexchange` and `checkpoint_every`. What one step is depends
+    on the sampler:
+
+    | sampler | one step |
+    |:--|:--|
+    | [`SBMSimulation`](@ref) (Monte Carlo) | ``N`` attempted moves, for a model of ``N`` beads |
+    | [`SBMDynamics`](@ref) (Langevin) | one time step `dt` |
+    | [`SBMReplicaExchange`](@ref) | one step, as above, of *every* replica |
+
+    A Monte-Carlo step is therefore not a single move: `nsteps=1000` for a protein
+    of 69 beads attempts 69000 moves, so that each bead is given one attempt per
+    step on average, whatever the size of the protein. This is what the
+    Monte-Carlo literature calls a *sweep*. Nor is a step an exchange: with
+    `nsteps=1000` and `nexchange=10`, a ladder makes 100 rounds of exchange
+    attempts.
+
 The energy difference of a move is computed only from the terms that cross the
 boundary of the moved set, at a cost of ``O(N)`` instead of ``O(N^2)`` per move,
-so that a sweep of displacement and crankshaft moves costs ``O(N^2)``. A pivot
+so that a step of displacement and crankshaft moves costs ``O(N^2)``. A pivot
 move rotates half of the chain and therefore costs ``O(N^2)`` by itself: for
 models of more than a few hundred beads, lower its probability (see
 [`SBMSimulation`](@ref)).
@@ -129,7 +147,7 @@ What was computed from them is not stored -- see
 
 ```@example sbm
 sim = SBMSimulation(top, x; temperature=150.0, seed=1)
-trajectory = simulate!(sim; nsweeps=2000, nequil=500)
+trajectory = simulate!(sim; nsteps=2000, nequil=500)
 ```
 
 ## Replica exchange
@@ -147,7 +165,7 @@ simulate!(::AbstractVector{<:SBMReplicaExchange})
 
 ```@example sbm
 remd = SBMReplicaExchange(top, x, 150, 230, 6; seed=1)
-trajectories = simulate!(remd; nsweeps=2000, nequil=500)
+trajectories = simulate!(remd; nsteps=2000, nequil=500)
 [ (temperature(t), mean(fraction_of_native_contacts(t))) for t in trajectories ]
 ```
 
@@ -159,7 +177,7 @@ its own fixed temperature.
 ```@example sbm
 remd = SBMReplicaExchange(top, x, 150, 230, 4;
     sampler=SBMDynamics, nexchange=200, seed=1)
-trajectories = simulate!(remd; nsweeps=20000, nequil=2000, save_positions=1000)
+trajectories = simulate!(remd; nsteps=20000, nequil=2000, save_positions=1000)
 [ (temperature(t), mean(fraction_of_native_contacts(t))) for t in trajectories ]
 ```
 
@@ -194,7 +212,7 @@ there can be judged with the same code.
 
 ```@example sbm
 remd = SBMReplicaExchange(top, x, 150, 230, 6; seed=1)
-simulate!(remd; nsweeps=4000, nequil=500)
+simulate!(remd; nsteps=4000, nequil=500)
 round.(exchange_ratio(remd); digits=3)
 ```
 
@@ -235,12 +253,12 @@ checkpointed through `simulate!`, which is where the frequency belongs. They
 are documented in [Internals](@ref sbm_internals).
 
 `simulate!` takes care of both ends for a replica exchange. Here a run is
-checkpointed every 200 sweeps:
+checkpointed every 200 steps:
 
 ```@example sbm
 ckp = joinpath(mktempdir(), "remd.ckp")
 ladder() = SBMReplicaExchange(top, x, 150, 230, 4; seed=1)
-simulate!(ladder(); nsweeps=1000, nequil=200, checkpoint=ckp, checkpoint_every=200)
+simulate!(ladder(); nsteps=1000, nequil=200, checkpoint=ckp, checkpoint_every=200)
 nothing # hide
 ```
 
@@ -250,7 +268,7 @@ because the state read back is already equilibrated:
 
 ```@example sbm
 remd = ladder()
-simulate!(remd; nsweeps=2000, nequil=200, checkpoint=ckp, restart=true)
+simulate!(remd; nsteps=2000, nequil=200, checkpoint=ckp, restart=true)
 exchange_ratio(remd)
 ```
 
@@ -277,7 +295,7 @@ using MolSimToolkit, CUDA
 
 remds = [SBMReplicaExchange(top, x0, ladder; title, cosolvent)
          for (title, cosolvent) in conditions]
-trajs = simulate!(remds; gpu=true, nsweeps=10^6, nequil=10^5, save_positions=200)
+trajs = simulate!(remds; gpu=true, nsteps=10^6, nequil=10^5, save_positions=200)
 ```
 
 `trajs[i][k]` is the trajectory of replica `k` of condition `i`, an ordinary
@@ -297,7 +315,7 @@ There are no cell lists on the device. Every replica holds its coordinates in
 the thread block's shared memory, and the repulsion is a flat parallel loop over
 the pairs — moved × all beads for a move, all pairs for a full energy — with the
 `cutoff` applied as a distance test inside it. A cutoff therefore saves the
-energy arithmetic but not the enumeration, so the cost is ``O(N^2)`` per sweep
+energy arithmetic but not the enumeration, so the cost is ``O(N^2)`` per step
 whatever the cutoff. Nothing is lost by that at the sizes a batched campaign is
 for: building and rebuilding a cell list per block would cost more than the
 pairs it skips.
@@ -338,10 +356,10 @@ time. More cosolvents, more concentrations or more seeds all count.
 *More blocks than the capacity.* Nothing needs to be done, and nothing is: the
 blocks are independent Markov chains, so the scheduler starts the next as
 earlier ones retire. The campaign costs `ceil(blocks / capacity)` waves. The
-one thing to know is that every block runs the same number of sweeps, so a
+one thing to know is that every block runs the same number of steps, so a
 partly empty last wave costs as much as a full one. That is the whole of the
 sizing problem, and it is why forty ladders of twenty-four replicas measured
-8.53 µs per replica-sweep against 7.28 µs for fifty on the same card: both take
+8.53 µs per replica-step against 7.28 µs for fifty on the same card: both take
 two waves, but the second fills them better.
 
 *More ladders than fit in device memory.* The campaign is split into batches
@@ -356,7 +374,7 @@ All of this is reported before anything is allocated. `verbose=true` is the
 default when `gpu=true`:
 
 ```julia
-julia> trajectories = simulate!(remds; gpu=true, nsweeps=10^6, nequil=10^5);
+julia> trajectories = simulate!(remds; gpu=true, nsteps=10^6, nequil=10^5);
 GPU plan: 4 ladders x 24 replicas = 96 blocks of 32 threads
     device: NVIDIA GeForce RTX 4060 Ti, 34 SMs, 6182.4 MiB free of 7771.9 MiB
     shared memory: 4672 B per block, so 21 blocks fit per SM
@@ -387,7 +405,7 @@ Accuracy is not left to single precision, though. An internal `resync!` recomput
 the virtual Cβ positions, both burial coordinates and the total energy exactly,
 in `Float64`, from the coordinates alone; [`simulate!`](@ref) calls it before
 every exchange attempt. No derived quantity is therefore carried for more than
-`nexchange` sweeps, and the exchange criterion is always evaluated on an exact
+`nexchange` steps, and the exchange criterion is always evaluated on an exact
 energy. The cosolvent energy change of a trial move is also accumulated as a sum
 of per-bead differences rather than as the difference of two totals of order
 10³ kJ/mol, which is what keeps the Metropolis test out of cancellation error.
@@ -596,7 +614,7 @@ scan = [
     SBMReplicaExchange(top, x0, ramp; title="tmao2", cosolvent=SBMCosolvent("tmao" => 2.0)),
     SBMReplicaExchange(top, x0, ramp; title="tmao4", cosolvent=SBMCosolvent("tmao" => 4.0)),
 ]
-trajs = simulate!(scan; gpu=true, nsweeps=200_000, nequil=20_000, save_positions=200)
+trajs = simulate!(scan; gpu=true, nsteps=200_000, nequil=20_000, save_positions=200)
 ```
 
 Write the conditions out, one per line, rather than generating them from a list
@@ -678,7 +696,7 @@ prod = [
     SBMReplicaExchange(top, x0, window("tmao2"); title="tmao2", cosolvent=SBMCosolvent("tmao" => 2.0)),
     SBMReplicaExchange(top, x0, window("tmao4"); title="tmao4", cosolvent=SBMCosolvent("tmao" => 4.0)),
 ]
-trajs = simulate!(prod; gpu=true, nsweeps=10^6, nequil=10^5, save_positions=200,
+trajs = simulate!(prod; gpu=true, nsteps=10^6, nequil=10^5, save_positions=200,
                   trajectory_file="production.dcd")
 ```
 
@@ -710,7 +728,7 @@ exchange acceptance needs.
 
 Running replica exchange for 1MJC at increasing cosolvent concentrations shifts
 the temperature at which half of the native contacts are formed in the expected
-direction, monotonically with the concentration (20000 sweeps per replica, ten
+direction, monotonically with the concentration (20000 steps per replica, ten
 replicas between 150 and 215, all started from the native structure):
 
 | | ``T_f`` | ``\Delta T_f`` |
@@ -730,7 +748,7 @@ of the effects of TMAO and urea per mole (≈1.9) is the ratio of their
 
 !!! warning "Convergence"
     These are *differential* measurements: every run used the same ladder, the
-    same seed, the same number of sweeps and the same (native) starting
+    same seed, the same number of steps and the same (native) starting
     structure, so the shifts are meaningful even though the absolute ``T_f`` is
     not converged. Repeating the run of the cosolvent-free model from an
     unfolded starting structure gives a different profile:
@@ -740,7 +758,7 @@ of the effects of TMAO and urea per mole (≈1.9) is the ratio of their
     | native | 0.873 | 0.847 | 0.813 | 0.144 |
     | unfolded | 0.671 | 0.329 | 0.162 | 0.132 |
 
-    (⟨Q⟩ after 60000 sweeps per replica). The two directions bracket the
+    (⟨Q⟩ after 60000 steps per replica). The two directions bracket the
     transition rather than agreeing on it, so the true ``T_f`` of this model is
     somewhere between 153 and 166, and converged thermodynamics requires
     considerably longer runs than those used here. Always check the agreement of
@@ -826,7 +844,7 @@ asked for:
 
 ```@example sbm
 sim = SBMSimulation(top, x; title="none", temperature=150.0, seed=1)
-s = simulate!(sim; nsweeps=2000, nequil=500, save_positions=100)
+s = simulate!(sim; nsteps=2000, nequil=500, save_positions=100)
 (mean(total_energy(s)), mean(fraction_of_native_contacts(s)), mean(radius_of_gyration(s)))
 ```
 
@@ -834,7 +852,7 @@ That the trajectory is the frames and nothing else is what makes an analysis
 added later see the same runs as one that existed when they were made, and what
 lets a trajectory produced elsewhere -- by GROMACS, from a file, by a
 reconstruction -- be read by the same functions. The cost is small next to the
-cost of producing the frames: a sweep touches every bead once per move, while
+cost of producing the frames: a step attempts one move per bead, while
 reading one back is a single pass over the contacts.
 
 ```@docs
@@ -866,7 +884,7 @@ names, through the same library that reads one:
 
 ```julia
 # as the run goes, so that the frames survive a crash
-s = simulate!(sim; nsweeps=10^6, save_positions=200, trajectory_file="urea4.dcd")
+s = simulate!(sim; nsteps=10^6, save_positions=200, trajectory_file="urea4.dcd")
 
 # or afterwards, from what is already in memory
 save_trajectory(s, "urea4.dcd")
@@ -879,7 +897,7 @@ first, so `trajectory_file="scan.dcd"` settles where everything goes:
 
 No trajectory format has anywhere to record which condition a run was of, so
 that goes in a small companion file written beside the frames -- the title, the
-temperature, the cosolvent, the cutoff and the sweep of each frame. It is what
+temperature, the cosolvent, the cutoff and the step of each frame. It is what
 lets the run be read back as a run and not merely as coordinates:
 
 ```julia
@@ -903,11 +921,11 @@ sbm_metadata_file
 The frames alone do not say which condition they are of. That is in the
 [`SBMTrajectory`](@ref) they are read from, which the `Simulation` holds and
 [`sbm_trajectory`](@ref) returns: the title, the temperature, the topology, the
-cosolvent model and the sweep at which each frame was taken.
+cosolvent model and the step at which each frame was taken.
 
 ```@example sbm
 t = sbm_trajectory(s)
-(title(s), temperature(s), t.sweep[1:3])
+(title(s), temperature(s), t.step[1:3])
 ```
 
 Keeping the model with the frames is what lets the functions above be called on
@@ -944,7 +962,7 @@ model_atoms
 
 ## [Internals](@id sbm_internals)
 
-These are the implementation: the energy and force kernels, the move and sweep
+These are the implementation: the energy and force kernels, the move and step
 primitives, the checkpoint reader and writer, the GPU batch and the
 coarse-grained accessibility internals. They are not exported, and they are not
 part of the interface this package keeps stable -- they are documented because
@@ -966,7 +984,6 @@ MolSimToolkit.StructureBasedModels.forces!
 ```@docs
 MolSimToolkit.StructureBasedModels.SBMSampler
 MolSimToolkit.StructureBasedModels.temperature!
-MolSimToolkit.StructureBasedModels.sweep!
 MolSimToolkit.StructureBasedModels.step!
 MolSimToolkit.StructureBasedModels.kinetic_energy
 MolSimToolkit.StructureBasedModels.instantaneous_temperature

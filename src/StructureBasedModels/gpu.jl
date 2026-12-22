@@ -130,7 +130,7 @@ function _warn_partial_wave(p::SBMGPUPlan)
     tail = waves - (nwaves - 1)
     # A wave is paid for whether or not it is full, so a campaign is the wrong
     # size when its last wave is mostly empty -- which is how 50 ladders came
-    # out 15% faster per replica-sweep than 40 on a 4060 Ti.
+    # out 15% faster per replica-step than 40 on a 4060 Ti.
     if tail < 0.8
         a = _wave_advice(p)
         @warn chomp("""
@@ -163,7 +163,7 @@ end
 # its current coordinates, and stores them back in the batch's working
 # precision. `simulate!` calls it before every exchange attempt, which is what
 # bounds the single-precision error of the Monte-Carlo inner loop: the running
-# quantities are never carried for more than `nexchange` sweeps.
+# quantities are never carried for more than `nexchange` steps.
 #
 function resync! end
 
@@ -202,7 +202,7 @@ and each batch is run in turn. With `verbose=true` (the default when `gpu=true`)
 the plan is printed before the run -- blocks, resident capacity of the device,
 memory -- and a campaign too small to fill the device says so, with the number
 of ladders that would fill it. Growing the campaign to that size is nearly free:
-in our tests 40 ladders of 24 replicas ran at 8.53 µs per replica-sweep and 50
+in our tests 40 ladders of 24 replicas ran at 8.53 µs per replica-step and 50
 ladders at 7.28 µs, 15% *better* for 25% more work, because the smaller one was
 not saturating the device.
 
@@ -235,7 +235,7 @@ remds = [
     for c in 0.0:0.5:8.0
 ]
 
-trajectories = simulate!(remds; gpu=true, nsweeps=10^6, nequil=10^5, save_positions=200)
+trajectories = simulate!(remds; gpu=true, nsteps=10^6, nequil=10^5, save_positions=200)
 ```
 
 """
@@ -316,7 +316,7 @@ end
             nexchange=10, parallel=false, seed=s)
         for s in 1:2
     ]
-    trajs = simulate!(remds; gpu=false, nsweeps=200, nequil=100, save_positions=50)
+    trajs = simulate!(remds; gpu=false, nsteps=200, nequil=100, save_positions=50)
     @test length(trajs) == 2
     @test all(t -> length(t) == 2, trajs)
 
@@ -341,8 +341,8 @@ end
     @test_logs _warn_partial_wave(full)
 
     # one checkpoint file cannot hold the state of several ladders
-    @test_throws ArgumentError simulate!(remds; nsweeps=100, checkpoint=tempname())
-    @test_throws ArgumentError simulate!(remds; nsweeps=100, restart=true)
+    @test_throws ArgumentError simulate!(remds; nsteps=100, checkpoint=tempname())
+    @test_throws ArgumentError simulate!(remds; nsteps=100, restart=true)
 
     # When the campaign is split, the waves are counted per batch: the device
     # runs one batch at a time, so the whole campaign is never in flight.

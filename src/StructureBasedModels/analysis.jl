@@ -5,7 +5,7 @@
 # are recomputed from the frames, from the topology the trajectory carries.
 #
 # The cost of recomputing them is a small fraction of the cost of producing
-# them -- a sweep touches every bead once per move -- and the gain is that the
+# them -- a step attempts one move per bead -- and the gain is that the
 # trajectory is the frames and nothing else, that an analysis added later sees
 # the same runs as one that existed when they were made, and that a trajectory
 # produced elsewhere, with no table of observables attached, is analysed by the
@@ -46,7 +46,7 @@ was sampled, not a record kept during the run.
 ## Example
 
 ```julia-repl
-julia> s = simulate!(SBMSimulation(top, x0; temperature=140.0); nsweeps=10^5, save_positions=100);
+julia> s = simulate!(SBMSimulation(top, x0; temperature=140.0); nsteps=10^5, save_positions=100);
 
 julia> using Statistics: mean
 
@@ -81,7 +81,7 @@ of the rung.
 ## Example
 
 ```julia-repl
-julia> ladder = simulate!(remd; nsweeps=10^6, nequil=10^5, save_positions=200);
+julia> ladder = simulate!(remd; nsteps=10^6, nequil=10^5, save_positions=200);
 
 julia> using Statistics: mean
 
@@ -175,7 +175,7 @@ _accessibility_parameters(c::SBMCosolvent) = c.params
     x0 = [SVector{3,Float64}(position(at)) for at in ats if name(at) == "CA"]
 
     sim = SBMSimulation(top, x0; temperature=140.0, seed=1)
-    s = simulate!(sim; nsweeps=400, save_positions=100)
+    s = simulate!(sim; nsteps=400, save_positions=100)
     @test length(s) == 4
     frames = [[SVector{3,Float64}(p) for p in positions(f)] for f in s]
 
@@ -198,7 +198,7 @@ _accessibility_parameters(c::SBMCosolvent) = c.params
 
     # with a cosolvent, the energy includes the transfer term
     sc = SBMSimulation(top, x0; temperature=140.0, seed=1, cosolvent=SBMCosolvent("urea" => 4.0))
-    sw = simulate!(sc; nsweeps=400, save_positions=100)
+    sw = simulate!(sc; nsteps=400, save_positions=100)
     xc = [[SVector{3,Float64}(p) for p in positions(f)] for f in sw]
     @test total_energy(sw) ≉ [energy(top, x) for x in xc]
     @test total_energy(sw)[end] ≈ MolSimToolkit.StructureBasedModels.total_energy(sc) rtol = 1e-8
