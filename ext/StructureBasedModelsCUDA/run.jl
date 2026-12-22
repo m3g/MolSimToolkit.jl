@@ -3,10 +3,10 @@
 #
 # The loop mirrors `simulate!(::SBMReplicaExchange)` sweep for sweep: blocks of
 # `nexchange` sweeps, an exchange attempt after each block with alternating
-# parity, adaptation of the move sizes over the first fifth of the
-# equilibration, and a sample at every multiple of `save_positions`. The one addition
-# is `resync!` before each exchange, which recomputes the running energy and the
-# burial coordinates exactly from the coordinates.
+# parity, adaptation of the move sizes during the equilibration, and a sample at
+# every multiple of `save_positions`. The one addition is `resync!` before each
+# exchange, which recomputes the running energy and the burial coordinates
+# exactly from the coordinates.
 #
 
 function SBM.simulate!(
@@ -14,14 +14,14 @@ function SBM.simulate!(
     nsweeps::Integer=10^4,
     nequil::Integer=0,
     save_positions::Integer=10,
-    trajectory_file::Union{Nothing,AbstractString}=nothing,
-    trajectory_files=nothing,
+    # one name per ladder, to which the rung indices are added
+    trajectory_files::AbstractVector=fill(nothing, b.nlad),
     adapt::Bool=nequil > 0,
     target_acceptance::Real=0.4,
     show_progress::Bool=false,
     resync_every::Integer=1,
 ) where {T}
-    nex = max(1, b.nexchange)
+    nex = b.nexchange
     SBM._check_sampling(nsweeps, save_positions)
     save_positions % nex == 0 || throw(ArgumentError("""\n
         On the GPU a sample can only be taken at an exchange boundary, so
@@ -29,19 +29,6 @@ function SBM.simulate!(
 
     """))
     resync_every >= 1 || throw(ArgumentError("`resync_every` must be at least 1, got $resync_every."))
-    samples = [[SBM.SBMSamples() for _ in r.replicas] for r in b.remds]
-    # one stem per ladder: either given by the campaign entry point, which has
-    # already tagged them with the titles, or derived here from a single name
-    stems = if !isnothing(trajectory_files)
-        collect(trajectory_files)
-    elseif !isnothing(trajectory_file)
-        [SBM._tagged_file(trajectory_file, SBM._ladder_tag(r, i)) for (i, r) in enumerate(b.remds)]
-    else
-        fill(nothing, length(b.remds))
-    end
-    files = [SBM._rung_files(stem, length(r.replicas)) for (stem, r) in zip(stems, b.remds)]
-    # one topology for the whole batch, which is what makes a batch a batch
-    writers = [[SBM._open_writer(f, b.top) for f in lad] for lad in files]
     progress = SBM.Progress(nequil + nsweeps;
         enabled=show_progress, desc="Running SBM REMD on the GPU: ")
     nadapt = max(1, nequil ÷ 20)
@@ -59,42 +46,43 @@ function SBM.simulate!(
         if adapt && iequil % nadapt < n
             _adapt!(b, target_acceptance)
         end
-        SBM.next!(progress, step=n)
+        SBM.next!(progress; step=n)
     end
     if nequil > 0
-        fill!(b.NACC, 0); fill!(b.NATT, 0)
-        fill!(b.XNATT, 0); fill!(b.XNACC, 0)
+        fill!(b.NACC, 0)
+        fill!(b.NATT, 0)
+        fill!(b.XNATT, 0)
+        fill!(b.XNACC, 0)
+        foreach(remd -> empty!(remd.exchange_history), b.remds)
     end
 
     # ---------------- production ----------------
+    samples = [
+        SBM.SBMSamples{SBM.SBMReplicaExchangeType}(replica, file)
+        for (remd, stem) in zip(b.remds, trajectory_files)
+        for (replica, file) in zip(remd.replicas, SBM._rung_files(stem, b.nrepl))
+    ]
     isweep = 0
-    while isweep < nsweeps
-        n = min(nex, nsweeps - isweep)
-        _sweeps!(b, n)
-        before = isweep
-        isweep += n
-        iblock += 1
-        _before_exchange!(b, iblock, resync_every)
-        _exchange!(b)
-        if any(s -> s % save_positions == 0, (before+1):isweep)
-            s = last(filter(s -> s % save_positions == 0, (before+1):isweep))
-            _sample_all!(b, samples, writers, s)
+    try
+        while isweep < nsweeps
+            n = min(nex, nsweeps - isweep)
+            _sweeps!(b, n)
+            isweep += n
+            isweep % nex == 0 || break # the last interval may be incomplete
+            iblock += 1
+            _before_exchange!(b, iblock, resync_every)
+            _exchange!(b)
+            if isweep % save_positions == 0
+                foreach((s, x) -> SBM._sample!(s, isweep, x), samples, _positions(b))
+            end
+            SBM.next!(progress; step=n)
         end
-        SBM.next!(progress, step=n)
+    finally
+        foreach(close, samples)
     end
     writeback!(b)
-    foreach(w -> foreach(SBM._close_writer, w), writers)
-    simulations = [
-        [
-            MolSimToolkit.Simulation{SBM.SBMReplicaExchangeType}(SBM.SBMTrajectory(r, s))
-            for (r, s) in zip(remd.replicas, lad)
-        ]
-        for (remd, lad) in zip(b.remds, samples)
-    ]
-    for (lad, lad_files) in zip(simulations, files), (simulation, file) in zip(lad, lad_files)
-        isnothing(file) || MolSimToolkit._save_trajectory_metadata(simulation, file)
-    end
-    return simulations
+    simulations = [MolSimToolkit.Simulation(s) for s in samples]
+    return [simulations[((l-1)*b.nrepl+1):(l*b.nrepl)] for l in 1:b.nlad]
 end
 
 #
@@ -108,23 +96,9 @@ function _before_exchange!(b::SBMCUDABatch, iblock::Integer, resync_every::Integ
     if iblock % resync_every == 0
         SBM.resync!(b)
     else
-        b.ETOT .= Float64.(b.ENE)
+        copyto!(b.ETOT, b.ENE)
     end
     return b
-end
-
-# One sample of every replica: the coordinates come down from the device, which
-# is all a sample is. The observables are recomputed from them on the CPU, by
-# the same functions a run made on the CPU is read with, so there is only one
-# implementation of the energy, of Q and of Rg to trust.
-function _sample_all!(b::SBMCUDABatch, samples, writers, isweep::Integer)
-    xs = _positions(b)
-    for l in 1:b.nlad, k in 1:b.nrepl
-        r = (l - 1) * b.nrepl + k
-        SBM._sample!(samples[l][k], isweep, xs[r])
-        SBM._write_sample!(writers[l][k], xs[r])
-    end
-    return samples
 end
 
 """
@@ -142,9 +116,9 @@ are left exactly as a CPU run of the same length would have left them, and
 """
 function writeback!(b::SBMCUDABatch{T}) where {T}
     xs = _positions(b)
-    acc = Array(b.NACC); att = Array(b.NATT)
-    disp = Array(b.DISP); rot = Array(b.ROT)
-    xnatt = Array(b.XNATT); xnacc = Array(b.XNACC); walk = Array(b.WALK)
+    acc, att = Array(b.NACC), Array(b.NATT)
+    disp, rot = Array(b.DISP), Array(b.ROT)
+    xnatt, xnacc, walk = Array(b.XNATT), Array(b.XNACC), Array(b.WALK)
     for (l, remd) in enumerate(b.remds)
         for (k, s) in enumerate(remd.replicas)
             r = (l - 1) * b.nrepl + k
@@ -155,15 +129,11 @@ function writeback!(b::SBMCUDABatch{T}) where {T}
                 s.naccepted[t] = Int(acc[3*(r-1)+t])
                 s.nattempts[t] = Int(att[3*(r-1)+t])
             end
-            if s.cosolvent !== nothing
-                c = s.cosolvent
-                SBM.burial!(c.nbb, c.nsc, c.cb, s.x, c.acc)
-                c.energy = SBM._cosolvent_energy(c)
-            end
+            SBM._refresh_cosolvent!(s.cosolvent, s.x)
             s.energy = SBM.total_energy(s)
         end
         # which walker sits at each rung, so that `replica_path` and
-        # `occupancy` work for a batched run too. The history gains one row per
+        # `occupancy_matrix` work for a batched run too. The history gains one row per
         # write-back, not one per exchange attempt as on the CPU: the walkers
         # live on the device between write-backs, and copying them back at
         # every attempt would cost a transfer per attempt.
@@ -191,18 +161,10 @@ after restoring a checkpoint, or after changing the state on the host.
 
 """
 function upload!(b::SBMCUDABatch{T}) where {T}
-    Xh = Array(b.X)
-    disp = Array(b.DISP); rot = Array(b.ROT)
-    for (l, remd) in enumerate(b.remds), (k, s) in enumerate(remd.replicas)
-        r = (l - 1) * b.nrepl + k
-        for i in 1:b.nb
-            kk = 3 * ((r - 1) * b.nb + i)
-            Xh[kk-2] = T(s.x[i][1]); Xh[kk-1] = T(s.x[i][2]); Xh[kk] = T(s.x[i][3])
-        end
-        disp[r] = T(s.displacement)
-        rot[r] = T(s.rotation)
-    end
-    copyto!(b.X, Xh); copyto!(b.DISP, disp); copyto!(b.ROT, rot)
+    replicas = [s for remd in b.remds for s in remd.replicas]
+    copyto!(b.X, _flat_positions(T, replicas, b.nb))
+    copyto!(b.DISP, T[s.displacement for s in replicas])
+    copyto!(b.ROT, T[s.rotation for s in replicas])
     SBM.resync!(b)
     return b
 end
@@ -230,7 +192,7 @@ vector of named tuples in the order `(ladder, replica)`.
 
 """
 function acceptance_ratios(b::SBMCUDABatch)
-    acc = Array(b.NACC); att = Array(b.NATT)
+    acc, att = Array(b.NACC), Array(b.NATT)
     f(a, n) = n == 0 ? NaN : a / n
     return [(
         displacement=f(acc[3*(r-1)+1], att[3*(r-1)+1]),
@@ -253,7 +215,7 @@ Note that [`resync!`](@ref) overwrites it with the exact value, so read it
 before resyncing.
 
 """
-running_energies(b::SBMCUDABatch) = Float64.(Array(b.ENE))
+running_energies(b::SBMCUDABatch) = Array(b.ENE)
 
 """
     sweeps!(batch, n)
@@ -281,10 +243,7 @@ directly, independently of whether a simulation has converged.
 """
 function exchange_decide!(b::SBMCUDABatch, parity::Integer)
     fill!(b.FLAG, Int32(0))
-    CUDA.@cuda threads = 1 blocks = b.nlad _kernel_exchange_decide!(
-        b.BETA, b.ETOT, b.RNG2, b.FLAG, b.XNATT, b.XNACC, b.WALK,
-        Int32(b.nrepl), Int32(parity % 2),
-    )
+    _decide_exchanges!(b, parity)
     return Array(b.FLAG)
 end
 

@@ -71,7 +71,7 @@ function model_atoms(top::StructureBasedModel)
             name=top.names[i],
             resname=top.resnames[i],
             resnum=Int(top.resnums[i]),
-            residue=Int(top.resnums[i]),
+            residue=i,
             chain=top.chains[i],
             x=0.0, y=0.0, z=0.0,
         )
@@ -122,7 +122,7 @@ end
 
 function Base.show(io::IO, ::MIME"text/plain", t::SBMTrajectory)
     print(io, chomp("""
-    SBMTrajectory$(isempty(t.title) ? "" : " \"" * t.title * "\"") with $(length(t)) frames at T = $(t.temperature)
+    SBMTrajectory$(_title_label(t.title)) with $(length(t)) frames at T = $(t.temperature)
         model: $(natoms(t.top)) beads with $(ncontacts(t.top)) native contacts
         cosolvent: $(_cosolvent_label(t.cosolvent))
         frames: $(MolSimToolkit._nparticles(t)) beads, read from $(MolSimToolkit._path(t))
@@ -130,12 +130,6 @@ function Base.show(io::IO, ::MIME"text/plain", t::SBMTrajectory)
 end
 
 Base.length(t::SBMTrajectory) = MolSimToolkit._nframes(t)
-
-# The label of a cosolvent *specification*: the same text the label of a running
-# state gives, without the energy, which belongs to a configuration and not to
-# the condition.
-_cosolvent_label(c::SBMCosolvent) =
-    join(("$name at $molarity M" for (name, molarity) in c.components), " + ")
 
 #
 # The source interface of `Trajectory`, delegated to whatever holds the
@@ -149,42 +143,6 @@ MolSimToolkit._path(t::SBMTrajectory) = MolSimToolkit._path(t.coordinates)
 MolSimToolkit._frame(t::SBMTrajectory) = MolSimToolkit._frame(t.coordinates)
 MolSimToolkit._read_step!(t::SBMTrajectory, istep::Integer, f::MolSimToolkit.Frame) =
     MolSimToolkit._read_step!(t.coordinates, istep, f)
-
-#
-# Where a run accumulates its samples while it runs. The `SBMTrajectory` is
-# built from it at the end, when the number of frames is known: a source does
-# not have to answer questions about a trajectory that is still growing.
-#
-struct SBMSamples
-    sweep::Vector{Int}
-    coordinates::Vector{Vector{SVector{3,Float64}}}
-end
-SBMSamples() = SBMSamples(Int[], Vector{SVector{3,Float64}}[])
-Base.length(s::SBMSamples) = length(s.sweep)
-
-_sample!(s::SBMSamples, sim, isweep::Integer) = _sample!(s, isweep, sim.x)
-function _sample!(s::SBMSamples, isweep::Integer, x::AbstractVector)
-    push!(s.sweep, isweep)
-    push!(s.coordinates, [SVector{3,Float64}(xi) for xi in x])
-    return s
-end
-
-_cosolvent_spec(::Nothing) = nothing
-_cosolvent_spec(s::SBMCosolventState) = s.spec
-
-# The trajectory of a run that has finished, from the sampler it came from.
-function SBMTrajectory(sim, samples::SBMSamples)
-    isempty(samples.sweep) && throw(ArgumentError("""\n
-        The run took no samples, so there are no frames to return.
-        `save_positions` must not be larger than the number of sweeps (or steps) run.
-
-    """))
-    return SBMTrajectory(
-        sim.title, Float64(sim.temperature), sim.top, _cosolvent_spec(sim.cosolvent),
-        Float64(sim.cutoff), samples.sweep,
-        MolSimToolkit.PlainCoordinates(samples.coordinates),
-    )
-end
 
 """
     Simulation(trajectory::SBMTrajectory; kargs...)
@@ -268,8 +226,7 @@ temperature(simulation::MolSimToolkit.Simulation) = sbm_trajectory(simulation).t
 # which condition it is of, and at what temperature.
 function MolSimToolkit._show_extra(simulation::SBMSimulationResult)
     t = sbm_trajectory(simulation)
-    label = isempty(t.title) ? "" : " \"$(t.title)\""
-    return "\n    SBM run$label at T = $(t.temperature), cosolvent: $(_cosolvent_label(t.cosolvent))"
+    return "\n    SBM run$(_title_label(t.title)) at T = $(t.temperature), cosolvent: $(_cosolvent_label(t.cosolvent))"
 end
 
 @testitem "SBM trajectory and Simulation" begin

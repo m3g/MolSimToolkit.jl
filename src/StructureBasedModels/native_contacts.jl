@@ -38,21 +38,15 @@ function native_contacts(
         Unknown contact map method: :$method. Use :shadow or :cutoff.
 
     """))
-    heavy = filter(at -> PDBTools.element(at) != "H", atoms)
-    isempty(heavy) && throw(ArgumentError("No heavy atoms found in the given structure."))
-    x = [SVector{3,Float64}(PDBTools.position(at)) for at in heavy]
-    # map each heavy atom to the index of its residue in the sequence
-    iresidue = zeros(Int32, length(heavy))
-    nres = 0
-    last_key = (typemin(Int), "", "")
-    for (i, at) in enumerate(heavy)
-        key = (PDBTools.resnum(at), PDBTools.chain(at), PDBTools.resname(at))
-        if key != last_key
-            nres += 1
-            last_key = key
-        end
-        iresidue[i] = nres
+    # the heavy atoms, and the index in the sequence of the residue of each one
+    x = SVector{3,Float64}[]
+    iresidue = Int32[]
+    for (ires, residue) in enumerate(PDBTools.eachresidue(atoms)), at in residue
+        PDBTools.element(at) == "H" && continue
+        push!(x, SVector{3,Float64}(PDBTools.position(at)))
+        push!(iresidue, ires)
     end
+    isempty(x) && throw(ArgumentError("No heavy atoms found in the given structure."))
 
     # candidate pairs of heavy atoms within the cutoff
     pairs = _pairs_within(x, cutoff)
@@ -140,7 +134,7 @@ end
     StructureBasedModel(positions::AbstractVector{<:AbstractVector}, resnames::AbstractVector{<:AbstractString}; kargs...)
 
 Builds the topology of a Cα structure-based (Gō-like) model from a native
-structure, returning an [`StructureBasedModel`](@ref).
+structure, returning a [`StructureBasedModel`](@ref).
 
 The bond lengths, angles and dihedral angles of the model are those of the
 native structure, and the native contacts are those of its
@@ -149,7 +143,9 @@ the native Cα-Cα distances.
 
 Given a vector of positions instead of a structure, the positions are taken as
 the Cα beads themselves and the contact map is computed from the Cα-Cα
-distances (`method=:cutoff`, with a larger default `cutoff` of 8 Å).
+distances: `method` and `shadowing_radius` do not apply, the default `cutoff` is
+8 Å, and the `chains` and residue numbers (`resnums`) of the beads can be given
+as keyword arguments (default: a single chain, numbered from 1).
 
 ## Keyword arguments
 
@@ -159,6 +155,11 @@ distances (`method=:cutoff`, with a larger default `cutoff` of 8 Å).
   (kJ/mol/rad²) and dihedrals (kJ/mol). Default to the SMOG Cα values of
   200.0, 40.0 and 1.0.
 - `ε`: depth of the native contact wells, in kJ/mol (default: 1.0).
+- `contact_form`: attractive exponent of the native-contact potential: `10` for
+  the SMOG 12-10 form (the default) or `6` for the 12-6 form. Both have their
+  minimum at the native distance with depth `ε`, and differ in the width of the
+  well. The 12-6 form is what a general-purpose molecular dynamics engine runs
+  without tabulated potentials.
 - `εnc`, `σnc`: non-native repulsion parameters (default: 1.0 kJ/mol and 4.0 Å).
 - `warn_chain_breaks`: warn if the chain had to be broken because consecutive
   beads are not consecutive residues of the same chain, as happens when the
@@ -179,7 +180,6 @@ function StructureBasedModel(
     cutoff::Real=6.0,
     shadowing_radius::Real=1.0,
     min_sequence_distance::Integer=4,
-    contact_form::Integer=10,
     kargs...
 )
     cas = filter(at -> PDBTools.name(at) == "CA", atoms)
@@ -190,21 +190,17 @@ function StructureBasedModel(
         exactly one CA atom per residue to be coarse-grained into a Cα model.
 
     """))
-    map = native_contacts(atoms; method, cutoff, shadowing_radius, min_sequence_distance)
+    contact_map = native_contacts(atoms; method, cutoff, shadowing_radius, min_sequence_distance)
     positions = [SVector{3,Float64}(PDBTools.position(at)) for at in cas]
-    return _with_contact_form(contact_form, _structure_based_model(
+    return _structure_based_model(
         positions,
         [PDBTools.resname(at) for at in cas],
         [PDBTools.chain(at) for at in cas],
         Int32[PDBTools.resnum(at) for at in cas],
-        map;
+        contact_map;
         kargs...
-    ))
+    )
 end
-
-# `contact_form=10` is the identity, so the common path builds nothing extra
-_with_contact_form(m::Integer, model::StructureBasedModel) =
-    m == model.contact_exponent ? model : contact_form(model, m)
 
 StructureBasedModel(pdbfile::AbstractString; kargs...) =
     StructureBasedModel(PDBTools.read_pdb(pdbfile, "protein"); kargs...)
@@ -219,14 +215,11 @@ function StructureBasedModel(
     kargs...
 )
     x = [SVector{3,Float64}(p) for p in positions]
-    length(resnames) == length(x) || throw(ArgumentError("Got $(length(resnames)) residue names for $(length(x)) beads"))
-    map = Tuple{Int32,Int32}[]
-    c2 = cutoff^2
-    for i in 1:length(x)-1, j in i+min_sequence_distance:length(x)
-        d = x[i] - x[j]
-        dot(d, d) < c2 && push!(map, (Int32(i), Int32(j)))
+    for (what, v) in (("residue names", resnames), ("chains", chains), ("residue numbers", resnums))
+        length(v) == length(x) || throw(ArgumentError("Got $(length(v)) $what for $(length(x)) beads."))
     end
-    return _structure_based_model(x, resnames, chains, Int32.(resnums), map; kargs...)
+    contact_map = filter(((i, j),) -> j - i >= min_sequence_distance, _pairs_within(x, cutoff))
+    return _structure_based_model(x, resnames, chains, Int32.(resnums), contact_map; kargs...)
 end
 
 function _structure_based_model(
@@ -234,15 +227,20 @@ function _structure_based_model(
     resnames::AbstractVector{<:AbstractString},
     chains::AbstractVector{<:AbstractString},
     resnums::AbstractVector{Int32},
-    map::AbstractVector{<:Tuple{Integer,Integer}};
+    contact_map::AbstractVector{<:Tuple{Integer,Integer}};
     kb::Real=SMOG_CA_DEFAULTS.kb,
     kθ::Real=SMOG_CA_DEFAULTS.kθ,
     kϕ::Real=SMOG_CA_DEFAULTS.kϕ,
     ε::Real=SMOG_CA_DEFAULTS.ε,
     εnc::Real=SMOG_CA_DEFAULTS.εnc,
     σnc::Real=SMOG_CA_DEFAULTS.σnc,
+    contact_form::Integer=10,
     warn_chain_breaks::Bool=true,
 )
+    contact_form in (6, 10) || throw(ArgumentError("""\n
+        The contact form must be 10 (12-10 potential) or 6 (12-6 potential), got $contact_form.
+
+    """))
     n = length(x)
     #
     # Two beads are bonded only if they are consecutive residues of the same
@@ -264,7 +262,7 @@ function _structure_based_model(
                 structure used to build a structure-based model are usually best filled in
                 beforehand.
 
-            """ maxlog = 1
+            """
         end
     end
     bonds = SBMBond[]
@@ -286,7 +284,7 @@ function _structure_based_model(
         push!(dihedrals, SBMDihedral(i, i + 1, i + 2, i + 3, ϕ, kϕ / 2, 3))
     end
     contacts = SBMContact[]
-    for (i, j) in map
+    for (i, j) in contact_map
         push!(contacts, SBMContact(i, j, ε, norm(x[j] - x[i])))
     end
     exclusions = Tuple{Int32,Int32}[(c.i, c.j) for c in contacts]
@@ -294,7 +292,7 @@ function _structure_based_model(
     return StructureBasedModel(
         fill("CA", n), collect(String, resnames), collect(Int32, resnums),
         collect(String, chains), fill(1.0, n),
-        bonds, angles, dihedrals, contacts, exclusions, εnc, σnc,
+        bonds, angles, dihedrals, contacts, exclusions, εnc, σnc, Int(contact_form),
     )
 end
 
@@ -349,6 +347,8 @@ end
     # the cis peptide bonds of the prolines, at ≈ 2.9 Å)
     @test all(2.8 < b.r0 < 3.95 for b in top_gapped.bonds)
     @test all(2.8 < b.r0 < 3.95 for b in top_clean.bonds)
+    # and every such structure warns, not only the first one of the session
+    @test_logs (:warn,) match_mode = :any StructureBasedModel(gapped)
     # the warning can be silenced
     @test_logs StructureBasedModel(gapped; warn_chain_breaks=false)
 
@@ -378,4 +378,6 @@ end
     @test natoms(helix) == 20
     @test ncontacts(helix) > 0
     @test all(c.j - c.i >= 4 for c in helix.contacts)
+    @test_throws ArgumentError StructureBasedModel(coords, fill("ALA", 19))
+    @test_throws ArgumentError StructureBasedModel(coords, fill("ALA", 20); chains=["A"])
 end

@@ -53,7 +53,6 @@ mutable struct SBMCUDABatch{T,R}
     parity::Int
 end
 
-
 function Base.show(io::IO, ::MIME"text/plain", b::SBMCUDABatch{T}) where {T}
     print(io, chomp("""
     SBMCUDABatch{$T}
@@ -113,8 +112,8 @@ function SBM.sbm_gpu_batch(
         """))
 
     # accessibility: taken from the first ladder that has a cosolvent; all of
-    # them must agree, since isgly and the burial parameters are
-    # baked into the topology arrays
+    # them must agree, since isgly and the burial parameters are baked into the
+    # topology arrays
     acc = nothing
     for r in remds, s in r.replicas
         if s.cosolvent !== nothing
@@ -151,33 +150,19 @@ function SBM.sbm_gpu_batch(
     end
 
     # per-replica state
-    Xh = zeros(T, 3 * nb * nrep)
-    BETAh = zeros(T, nrep)
-    DISPh = zeros(T, nrep)
-    ROTh = zeros(T, nrep)
-    CONDh = zeros(Int32, nrep)
-    for (l, r) in enumerate(remds), (k, s) in enumerate(r.replicas)
-        rr = (l - 1) * nrepl + k
-        for i in 1:nb
-            Xh[3*((rr-1)*nb+i)-2] = T(s.x[i][1])
-            Xh[3*((rr-1)*nb+i)-1] = T(s.x[i][2])
-            Xh[3*((rr-1)*nb+i)] = T(s.x[i][3])
-        end
-        BETAh[rr] = T(s.β)
-        DISPh[rr] = T(s.displacement)
-        ROTh[rr] = T(s.rotation)
-        CONDh[rr] = Int32(l)
-    end
+    replicas = [s for r in remds for s in r.replicas]
+    Xh = _flat_positions(T, replicas, nb)
+    BETAh = T[s.β for s in replicas]
+    DISPh = T[s.displacement for s in replicas]
+    ROTh = T[s.rotation for s in replicas]
+    CONDh = Int32[l for l in 1:nlad for _ in 1:nrepl]
 
-    # one independent xoshiro256++ stream per replica and per ladder, seeded
-    # from the RNG of the corresponding CPU object so that a batch built from
-    # seeded replicas is reproducible
-    seedrng = Random.Xoshiro(hash((nrep, nb, nlad)))
-    RNGh = rand(seedrng, UInt64, 4 * nrep)
-    RNG2h = rand(seedrng, UInt64, 4 * nlad)
-    # a zero state would make xoshiro degenerate
-    for i in eachindex(RNGh); RNGh[i] == 0 && (RNGh[i] = 0x9e3779b97f4a7c15); end
-    for i in eachindex(RNG2h); RNG2h[i] == 0 && (RNG2h[i] = 0x9e3779b97f4a7c15); end
+    # one independent xoshiro256++ stream per replica and one per ladder, drawn
+    # from the generators of the CPU objects: a batch built from seeded ladders is
+    # reproducible, and one built again from the same objects goes on with new
+    # random numbers instead of repeating those of the first
+    RNGh = reduce(vcat, [rand(s.rng, UInt64, 4) for s in replicas])
+    RNG2h = reduce(vcat, [rand(r.rng, UInt64, 4) for r in remds])
 
     maxm = max(Int(s1.max_crankshaft), cld(nb, 2))
     nt = Int(threads_per_block)
@@ -186,7 +171,7 @@ function SBM.sbm_gpu_batch(
 
     """))
     shmem = shmem_bytes(T, nb, maxm, nt)
-    shmem64 = sizeof(Float64) * (8 * nb + nt)
+    shmem64 = resync_shmem_bytes(nb, nt)
     limit = CUDA.attribute(CUDA.device(),
         CUDA.DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK)
     max(shmem, shmem64) <= limit || throw(ArgumentError("""\n
@@ -210,12 +195,20 @@ function SBM.sbm_gpu_batch(
         CUDA.zeros(Int32, 3 * nrep), CUDA.zeros(Int32, 3 * nrep),
         CUDA.CuArray(CONDh), CUDA.zeros(Int32, nrep),
         CUDA.zeros(Int32, nrep), CUDA.zeros(Int32, nrep),
-        # every ladder starts with walker k at rung k
-        CUDA.CuArray(repeat(Int32.(1:nrepl), nlad)),
+        CUDA.CuArray(Int32[w for r in remds for w in r.walker]),
         0,
     )
     SBM.resync!(batch)
     return batch
+end
+
+# The coordinates of the replicas in one flat array, as the device holds them
+function _flat_positions(::Type{T}, replicas, nb::Integer) where {T}
+    X = Vector{T}(undef, 3 * nb * length(replicas))
+    for (r, s) in enumerate(replicas), i in 1:nb, c in 1:3
+        X[3*((r-1)*nb+i-1)+c] = T(s.x[i][c])
+    end
+    return X
 end
 
 # ------------------------------------------------------------------ driving
@@ -236,11 +229,18 @@ function _sweeps!(b::SBMCUDABatch{T}, n::Integer) where {T}
     return b
 end
 
-function _exchange!(b::SBMCUDABatch)
+# The decision half of the exchange step: fills the swap flags of the pairs of
+# the given parity, from the current `BETA` and `ETOT`
+function _decide_exchanges!(b::SBMCUDABatch, parity::Integer)
     CUDA.@cuda threads = 1 blocks = b.nlad _kernel_exchange_decide!(
         b.BETA, b.ETOT, b.RNG2, b.FLAG, b.XNATT, b.XNACC, b.WALK,
-        Int32(b.nrepl), Int32(b.parity % 2),
+        Int32(b.nrepl), Int32(parity % 2),
     )
+    return b
+end
+
+function _exchange!(b::SBMCUDABatch)
+    _decide_exchanges!(b, b.parity)
     CUDA.@cuda threads = b.nthreads blocks = b.nrep _kernel_exchange_apply!(
         b.X, b.CB, b.NBB, b.NSC, b.ENE, b.ETOT, b.FLAG, Int32(b.nb),
     )
@@ -248,24 +248,18 @@ function _exchange!(b::SBMCUDABatch)
     return b
 end
 
-# Mirror of `_adapt_moves!`, done on the host from the downloaded counters
+# `_adapt_moves!`, done on the host from the downloaded counters
 function _adapt!(b::SBMCUDABatch{T}, target::Real) where {T}
-    acc = Array(b.NACC); att = Array(b.NATT)
-    disp = Array(b.DISP); rot = Array(b.ROT)
-    for r in 1:b.nrep
-        a1 = att[3r-2] == 0 ? NaN : acc[3r-2] / att[3r-2]
-        a2 = att[3r-1] == 0 ? NaN : acc[3r-1] / att[3r-1]
-        a3 = att[3r] == 0 ? NaN : acc[3r] / att[3r]
-        if !isnan(a1)
-            disp[r] = T(clamp(disp[r] * clamp(a1 / target, 0.8, 1.25), 1e-3, 5.0))
-        end
-        rr = isnan(a2) ? a3 : a2
-        if !isnan(rr)
-            rot[r] = T(clamp(rot[r] * clamp(rr / target, 0.8, 1.25), 1e-4, pi))
-        end
+    disp = Array(b.DISP)
+    rot = Array(b.ROT)
+    for (r, a) in enumerate(acceptance_ratios(b))
+        disp[r] = T(SBM._adapted_displacement(disp[r], a.displacement, target))
+        rot[r] = T(SBM._adapted_rotation(rot[r], a.crankshaft, a.pivot, target))
     end
-    copyto!(b.DISP, disp); copyto!(b.ROT, rot)
-    fill!(b.NACC, 0); fill!(b.NATT, 0)
+    copyto!(b.DISP, disp)
+    copyto!(b.ROT, rot)
+    fill!(b.NACC, 0)
+    fill!(b.NATT, 0)
     return b
 end
 
@@ -313,7 +307,7 @@ function SBM._gpu_plan(
     s1 = remds[1].replicas[1]
     maxm = max(Int(s1.max_crankshaft), cld(nb, 2))
     nt = Int(threads_per_block)
-    shmem = max(shmem_bytes(T, nb, maxm, nt), sizeof(Float64) * (8 * nb + nt))
+    shmem = max(shmem_bytes(T, nb, maxm, nt), resync_shmem_bytes(nb, nt))
 
     # Resident blocks per SM: whichever of shared memory, threads and the
     # hardware block limit runs out first. This is the occupancy of *this*
@@ -322,9 +316,8 @@ function SBM._gpu_plan(
     nsm = CUDA.attribute(dev, CUDA.DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT)
     shmem_sm = CUDA.attribute(dev, CUDA.DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_MULTIPROCESSOR)
     threads_sm = CUDA.attribute(dev, CUDA.DEVICE_ATTRIBUTE_MAX_THREADS_PER_MULTIPROCESSOR)
-    blocks_sm = CUDA.DEVICE_ATTRIBUTE_MAX_BLOCKS_PER_MULTIPROCESSOR
     hard_limit = try
-        CUDA.attribute(dev, blocks_sm)
+        CUDA.attribute(dev, CUDA.DEVICE_ATTRIBUTE_MAX_BLOCKS_PER_MULTIPROCESSOR)
     catch
         32  # every architecture since Kepler allows at least this many
     end

@@ -45,7 +45,7 @@ julia> traj = simulate!(dyn; nsteps=10^6, nequil=10^5, save_positions=1000);
 ```
 
 """
-mutable struct SBMDynamics{C,R<:Random.AbstractRNG}
+mutable struct SBMDynamics{C,R<:Random.AbstractRNG} <: SBMSampler
     const title::String
     const top::StructureBasedModel
     const index::SBMIndex
@@ -77,24 +77,19 @@ function SBMDynamics(
     index::SBMIndex=SBMIndex(top),
 )
     n = natoms(top)
-    length(x0) == n || throw(ArgumentError("""\n
-        Got $(length(x0)) initial positions for a topology with $n beads.
-
-    """))
-    temperature > 0 || throw(ArgumentError("The temperature must be positive, got $temperature"))
+    x = _initial_configuration(top, x0)
+    β = _inverse_temperature(temperature)
     dt > 0 || throw(ArgumentError("The time step must be positive, got $dt"))
     γ >= 0 || throw(ArgumentError("The friction cannot be negative, got $γ"))
     mass = collect(Float64, masses)
     all(>(0), mass) || throw(ArgumentError("All the masses must be positive."))
     length(mass) == n || throw(ArgumentError("Got $(length(mass)) masses for $n beads."))
     rng = isnothing(seed) ? Random.Xoshiro() : Random.Xoshiro(seed)
-    x = [SVector{3,Float64}(xi) for xi in x0]
     v = [zero(SVector{3,Float64}) for _ in 1:n]
     f = [zero(SVector{3,Float64}) for _ in 1:n]
-    state = isnothing(cosolvent) ? nothing : _init_cosolvent(cosolvent, top, x, cutoff)
     dyn = SBMDynamics(
         String(title), top, index, x, v, f, mass, 0.0, Float64(temperature),
-        1 / (boltzmann_constant * temperature), Float64(cutoff), state,
+        β, Float64(cutoff), _init_cosolvent(cosolvent, top, x),
         Float64(dt), Float64(γ), rng, 0,
     )
     _forces!(dyn)
@@ -104,27 +99,14 @@ end
 
 function Base.show(io::IO, ::MIME"text/plain", dyn::SBMDynamics)
     print(io, chomp("""
-    SBMDynamics$(isempty(dyn.title) ? "" : " \"" * dyn.title * "\"") of $(natoms(dyn.top)) beads
+    SBMDynamics$(_title_label(dyn.title)) of $(natoms(dyn.top)) beads
         temperature: $(dyn.temperature)
         time step: $(dyn.dt), friction: $(dyn.γ)
         steps: $(dyn.nsteps)
         potential energy: $(round(dyn.energy; digits=3)) kJ/mol
         kinetic energy: $(round(kinetic_energy(dyn); digits=3)) kJ/mol
-        $(isnothing(dyn.cosolvent) ? "no cosolvent" : "cosolvent: " * _cosolvent_label(dyn.cosolvent))
+        cosolvent: $(_cosolvent_label(dyn.cosolvent))
     """))
-end
-
-"""
-    temperature!(dyn::SBMDynamics, temperature::Real)
-
-Sets the temperature of the sampler.
-
-"""
-function temperature!(dyn::SBMDynamics, temperature::Real)
-    temperature > 0 || throw(ArgumentError("The temperature must be positive, got $temperature"))
-    dyn.temperature = Float64(temperature)
-    dyn.β = 1 / (boltzmann_constant * temperature)
-    return dyn
 end
 
 """
@@ -214,30 +196,12 @@ function step!(dyn::SBMDynamics, nsteps::Integer=1)
     return dyn
 end
 
-# Propagation interface shared with the Monte-Carlo sampler, used by replica
-# exchange: `n` is a number of sweeps for Monte Carlo and of steps here.
+# The propagation interface shared by the samplers
 propagate!(dyn::SBMDynamics, n::Integer) = step!(dyn, n)
-propagate!(sim::SBMSimulation, n::Integer) = sweep!(sim, n)
 
-# The dynamics has no move sizes to adapt
-_adapt_moves!(::SBMDynamics, _) = nothing
-acceptance_ratio(::SBMDynamics) = 1.0
-
-"""
-    total_energy(dyn::SBMDynamics)
-
-Potential energy of the current configuration, recomputed from scratch.
-
-"""
-total_energy(dyn::SBMDynamics) =
-    energy(dyn.top, dyn.x; cutoff=dyn.cutoff, index=dyn.index) + _cosolvent_total(dyn)
-
-_cosolvent_total(::SBMDynamics{Nothing}) = 0.0
-function _cosolvent_total(dyn::SBMDynamics{SBMCosolventState})
-    s = dyn.cosolvent
-    burial!(s.nbb, s.nsc, s.cb, dyn.x, s.acc)
-    return _cosolvent_energy(s)
-end
+# The dynamics has no move sizes to adapt, and no acceptance statistics
+_adapt_moves!(dyn::SBMDynamics, _) = dyn
+_reset_statistics!(dyn::SBMDynamics) = dyn
 
 """
     simulate!(dyn::SBMDynamics; nsteps=10^6, nequil=0, save_positions=1000,
@@ -262,42 +226,19 @@ function simulate!(
     show_progress::Bool=false,
 )
     _check_sampling(nsteps, save_positions)
-    samples = SBMSamples()
-    writer = _open_writer(trajectory_file, dyn.top)
     progress = Progress(nequil + nsteps; enabled=show_progress, desc="Running SBM MD: ")
     for _ in 1:nequil
         step!(dyn)
         next!(progress)
     end
-    try
-        for istep in 1:nsteps
-            step!(dyn)
-            if istep % save_positions == 0
-                _sample!(samples, dyn, istep)
-                _write_sample!(writer, dyn.x)
-            end
-            next!(progress)
-        end
-    finally
-        _close_writer(writer)
-    end
-    simulation = MolSimToolkit.Simulation{SBMSimulationType}(SBMTrajectory(dyn, samples))
-    isnothing(trajectory_file) || MolSimToolkit._save_trajectory_metadata(simulation, trajectory_file)
-    return simulation
+    return _produce!(dyn, nsteps, save_positions, trajectory_file, progress)
 end
 
-# Replica-exchange hooks: the configurations are swapped by `_exchange!`, which
+# Replica-exchange hook: the configurations are swapped by `_exchange!`, which
 # leaves the forces of a dynamics replica stale. The velocities are not
 # swapped: each replica keeps its own, already thermalized at its own
 # temperature.
 _after_exchange!(dyn::SBMDynamics) = (_forces!(dyn); nothing)
-
-_exchange_cosolvent!(::SBMDynamics{Nothing}, ::SBMDynamics{Nothing}) = nothing
-_exchange_cosolvent!(a::SBMDynamics{SBMCosolventState}, b::SBMDynamics{SBMCosolventState}) =
-    _exchange_cosolvent_states!(a.cosolvent, b.cosolvent)
-
-# The dynamics keeps no acceptance statistics
-_reset_statistics!(dyn::SBMDynamics) = dyn
 
 @testitem "SBM dynamics" begin
     using MolSimToolkit.StructureBasedModels: energy, sweep!, temperature_ladder
@@ -365,7 +306,6 @@ _reset_statistics!(dyn::SBMDynamics) = dyn
     @test propagate!(remd.replicas[1], 10) === remd.replicas[1]
 
     # the driver: equilibration first, then one sample every `save_positions` steps
-    using MolSimToolkit.StructureBasedModels: acceptance_ratio
     sd = SBMDynamics(top, x; temperature=150.0, dt=0.005, seed=8)
     traj = simulate!(sd; nsteps=2000, nequil=500, save_positions=100)
     @test traj isa Simulation{SBMSimulationType}
@@ -376,9 +316,7 @@ _reset_statistics!(dyn::SBMDynamics) = dyn
     @test all(isfinite, total_energy(traj))
     @test_throws ArgumentError simulate!(sd; nsteps=10, save_positions=0)
     @test_throws ArgumentError simulate!(sd; nsteps=10, save_positions=50)
-    # the dynamics accepts every step, which is what replica exchange reads
-    @test acceptance_ratio(sd) == 1.0
     @test occursin("SBMDynamics of $(length(x)) beads", sprint(show, MIME"text/plain"(), sd))
-    @test occursin("no cosolvent", sprint(show, MIME"text/plain"(), sd))
+    @test occursin("cosolvent: none", sprint(show, MIME"text/plain"(), sd))
     @test occursin("urea", sprint(show, MIME"text/plain"(), dc))
 end

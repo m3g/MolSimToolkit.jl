@@ -121,7 +121,13 @@ function Base.show(io::IO, ::MIME"text/plain", p::SBMGPUPlan)
         resident capacity: $cap blocks, so $each in $nwaves wave$(nwaves == 1 ? "" : "s"), the last $(@sprintf("%.0f%%", 100tail)) full
         batches: $(p.nbatches) of $(p.ladders_per_batch) ladder$(p.ladders_per_batch == 1 ? "" : "s"), $(_mib(p.batch_bytes)) on the device
     """))
-    println(io)
+end
+
+# A campaign that ends on a mostly empty wave is the wrong size, and says so
+function _warn_partial_wave(p::SBMGPUPlan)
+    waves = _blocks_per_batch(p) / _resident_capacity(p)
+    nwaves = ceil(Int, waves)
+    tail = waves - (nwaves - 1)
     # A wave is paid for whether or not it is full, so a campaign is the wrong
     # size when its last wave is mostly empty -- which is how 50 ladders came
     # out 15% faster per replica-sweep than 40 on a 4060 Ti.
@@ -170,11 +176,13 @@ Returns a vector of vectors of [`Simulation`](@ref), one inner vector per
 ladder, in the order of `remds`, exactly as the single-ladder [`simulate!`](@ref)
 returns one vector.
 
-Every keyword argument of the single-ladder [`simulate!`](@ref) is accepted and
-applies to all of them. `trajectory_file` is one name for the whole campaign:
-the title of each ladder and the index of each rung are added to it, so
-`"scan.dcd"` writes `scan_urea4_01.dcd` and the rest, and one name settles where
-a campaign of any size goes.
+The keyword arguments of the single-ladder [`simulate!`](@ref) are accepted and
+apply to all of them, except the checkpointing ones: a checkpoint is the state of
+one ladder, so a campaign to be checkpointed is a loop over its ladders, each
+with a file of its own. `trajectory_file` is one name for the whole campaign: the
+title of each ladder and the index of each rung are added to it, so `"scan.dcd"`
+writes `scan_urea4_01.dcd` and the rest, and one name settles where a campaign of
+any size goes. The titles must then be all different.
 
 ## `gpu=true`
 
@@ -215,7 +223,7 @@ work unchanged on a run that was produced on the GPU.
 ## Example
 
 ```julia
-using MolSimToolkit, CUDA
+using MolSimToolkit, CUDA, PDBTools, StaticArrays
 
 atoms = read_pdb("native.pdb", "protein")
 model = StructureBasedModel(atoms)
@@ -223,7 +231,7 @@ x = [SVector{3,Float64}(position(at)) for at in atoms if PDBTools.name(at) == "C
 ladder = range(120, 150; length=24)
 
 remds = [
-    SBMReplicaExchange(model, x, ladder; cosolvent=SBMCosolvent("urea"; concentration=c))
+    SBMReplicaExchange(model, x, ladder; title="urea\$c", cosolvent=SBMCosolvent("urea" => c))
     for c in 0.0:0.5:8.0
 ]
 
@@ -240,19 +248,29 @@ function simulate!(
     resync_every::Integer=1,
     memory_fraction::Real=0.5,
     trajectory_file::Union{Nothing,AbstractString}=nothing,
+    checkpoint=nothing,
+    restart::Bool=false,
     kargs...
 )
     isempty(remds) && throw(ArgumentError("Got an empty vector of replica-exchange objects."))
+    isnothing(checkpoint) && !restart || throw(ArgumentError("""\n
+        A campaign cannot be checkpointed: the checkpoint is the state of one ladder.
+        Run the ladders one by one, each with a `checkpoint` file of its own.
+
+    """))
     # one stem per ladder, tagged with its title, so that the ladders of a
     # campaign do not write over one another
-    stems = isnothing(trajectory_file) ? fill(nothing, length(remds)) :
-        [_tagged_file(trajectory_file, _ladder_tag(remd, i)) for (i, remd) in enumerate(remds)]
+    stems = _ladder_files(trajectory_file, remds)
     if !gpu
         return [simulate!(remd; trajectory_file=stem, kargs...) for (remd, stem) in zip(remds, stems)]
     end
     _gpu_require()
     plan = _gpu_plan(remds; precision, threads_per_block, memory_fraction)
-    verbose && show(stdout, MIME"text/plain"(), plan)
+    if verbose
+        show(stdout, MIME"text/plain"(), plan)
+        println()
+        _warn_partial_wave(plan)
+    end
     trajectories = Vector{Vector{MolSimToolkit.Simulation{SBMReplicaExchangeType}}}(undef, length(remds))
     for first_ladder in 1:plan.ladders_per_batch:length(remds)
         last_ladder = min(first_ladder + plan.ladders_per_batch - 1, length(remds))
@@ -305,7 +323,7 @@ end
     # The plan is printed on the host, so it must be readable without a device.
     # A campaign that ends on a full wave is reported and left alone;
     using MolSimToolkit.StructureBasedModels: SBMGPUPlan, _resident_capacity,
-        _wave_advice, _blocks_per_batch
+        _wave_advice, _blocks_per_batch, _warn_partial_wave
     full = SBMGPUPlan("test device", 34, 17, 8, 136, 32, 4096, 2, 17, 1, 10^8, 10^9, 8 * 10^9)
     @test _resident_capacity(full) == 68
     @test _blocks_per_batch(full) == 136
@@ -319,7 +337,12 @@ end
     @test advice.below == 5   # 5 ladders of 24 cost the same 2 waves as these 3
     @test advice.above == 8
     @test advice.per_wave ≈ 68 / 24
-    @test_logs (:warn,) match_mode = :any show(IOBuffer(), MIME"text/plain"(), thin)
+    @test_logs (:warn,) _warn_partial_wave(thin)
+    @test_logs _warn_partial_wave(full)
+
+    # one checkpoint file cannot hold the state of several ladders
+    @test_throws ArgumentError simulate!(remds; nsweeps=100, checkpoint=tempname())
+    @test_throws ArgumentError simulate!(remds; nsweeps=100, restart=true)
 
     # When the campaign is split, the waves are counted per batch: the device
     # runs one batch at a time, so the whole campaign is never in flight.

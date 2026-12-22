@@ -10,17 +10,6 @@
 #
 
 """
-    const boltzmann_constant = 0.0083144626
-
-Boltzmann constant in kJ/mol/K, the units in which the energies of the
-structure-based models are expressed here. With the SMOG convention of
-ε = 1 kJ/mol for the native contacts, the reduced temperatures of the
-structure-based model literature (T ≈ 100-130) are recovered.
-
-"""
-const boltzmann_constant = 0.0083144626
-
-"""
     SBMSimulation(top::StructureBasedModel, x0::AbstractVector; title="", temperature=120.0, kargs...)
 
 A Monte-Carlo simulation of the structure-based model `top`, starting from the
@@ -78,7 +67,7 @@ julia> traj = simulate!(sim; nsweeps=10^4)
 ```
 
 """
-mutable struct SBMSimulation{C,R<:Random.AbstractRNG}
+mutable struct SBMSimulation{C,R<:Random.AbstractRNG} <: SBMSampler
     const title::String
     const top::StructureBasedModel
     const index::SBMIndex
@@ -116,18 +105,21 @@ function SBMSimulation(
     index::SBMIndex=SBMIndex(top),
 )
     n = natoms(top)
-    length(x0) == n || throw(ArgumentError("""\n
-        Got $(length(x0)) initial positions for a topology with $n beads.
+    x = _initial_configuration(top, x0)
+    β = _inverse_temperature(temperature)
+    if length(move_probabilities) != 3 || any(<(0), move_probabilities) || sum(move_probabilities) <= 0
+        throw(ArgumentError("""\n
+            `move_probabilities` must be three non-negative numbers, for the displacement,
+            crankshaft and pivot moves, not all zero. Got $move_probabilities.
 
-    """))
-    temperature > 0 || throw(ArgumentError("The temperature must be positive, got $temperature"))
+        """))
+    end
+    max_crankshaft >= 1 || throw(ArgumentError("max_crankshaft must be at least 1, got $max_crankshaft"))
     p = NTuple{3,Float64}(move_probabilities ./ sum(move_probabilities))
     rng = isnothing(seed) ? Random.Xoshiro() : Random.Xoshiro(seed)
-    x = [SVector{3,Float64}(p) for p in x0]
-    cosol = isnothing(cosolvent) ? nothing : _init_cosolvent(cosolvent, top, x, cutoff)
     sim = SBMSimulation(
         String(title), top, index, x, 0.0, Float64(temperature),
-        1 / (boltzmann_constant * temperature), Float64(cutoff), cosol,
+        β, Float64(cutoff), _init_cosolvent(cosolvent, top, x),
         Float64(displacement), Float64(rotation), p, Int(max_crankshaft), rng,
         zeros(Int, 3), zeros(Int, 3),
         fill(false, n), Int32[], Vector{SVector{3,Float64}}(undef, n),
@@ -135,38 +127,6 @@ function SBMSimulation(
     sim.energy = total_energy(sim)
     return sim
 end
-
-# No cosolvent model: nothing to initialize or to add to the energy
-_init_cosolvent(::Nothing, _, _, _) = nothing
-
-"""
-    temperature!(sim::SBMSimulation, temperature::Real)
-
-Sets the temperature of a simulation (and the corresponding `β`).
-
-"""
-function temperature!(sim::SBMSimulation, temperature::Real)
-    temperature > 0 || throw(ArgumentError("The temperature must be positive, got $temperature"))
-    sim.temperature = temperature
-    sim.β = 1 / (boltzmann_constant * temperature)
-    return sim
-end
-
-"""
-    total_energy(sim::SBMSimulation)
-
-Recomputes the total energy of the current configuration of `sim` from scratch,
-including the cosolvent contribution, if any. The simulation keeps a running
-energy updated by the accepted moves; this function is used to initialize it and
-to check it.
-
-"""
-function total_energy(sim::SBMSimulation)
-    e = energy(sim.top, sim.x; cutoff=sim.cutoff, index=sim.index)
-    return e + cosolvent_energy(sim.cosolvent)
-end
-
-cosolvent_energy(::Nothing) = 0.0
 
 """
     acceptance_ratio(sim::SBMSimulation)
@@ -184,7 +144,7 @@ end
 function Base.show(io::IO, ::MIME"text/plain", sim::SBMSimulation)
     a = acceptance_ratio(sim)
     print(io, chomp("""
-    SBMSimulation of $(natoms(sim.top)) beads with $(ncontacts(sim.top)) native contacts.
+    SBMSimulation$(_title_label(sim.title)) of $(natoms(sim.top)) beads with $(ncontacts(sim.top)) native contacts.
         temperature: $(sim.temperature)
         energy: $(sim.energy) kJ/mol
         cosolvent: $(_cosolvent_label(sim.cosolvent))
@@ -192,8 +152,6 @@ function Base.show(io::IO, ::MIME"text/plain", sim::SBMSimulation)
         acceptance ratio: $(a.total) (displacement: $(a.displacement), crankshaft: $(a.crankshaft), pivot: $(a.pivot))
     """))
 end
-
-_cosolvent_label(::Nothing) = "none"
 
 #
 # Is `i` the first bead of the term that belongs to the moved set? Used to visit
@@ -295,8 +253,9 @@ end
 
 #
 # The three moves. Each one sets the moved set, saves the old positions,
-# modifies `sim.x` in place, and returns the number of the move type. The
-# acceptance test and the rollback are done by `step!`.
+# modifies `sim.x` in place, and returns the number of the move type, under
+# which the attempt is counted. The acceptance test and the rollback are done by
+# `_attempt!`.
 #
 function _displacement_move!(sim::SBMSimulation)
     i = rand(sim.rng, 1:natoms(sim.top))
@@ -311,7 +270,8 @@ end
 
 function _crankshaft_move!(sim::SBMSimulation)
     n = natoms(sim.top)
-    nseg = rand(sim.rng, 1:min(sim.max_crankshaft, max(1, n - 2)))
+    n < 3 && return 2 # there is no internal segment to rotate
+    nseg = rand(sim.rng, 1:min(sim.max_crankshaft, n - 2))
     i = rand(sim.rng, 1:(n-nseg-1))
     j = i + nseg + 1 # the two pivots are i and j; the beads between them move
     _set_moved!(sim, (i+1):(j-1))
@@ -367,11 +327,11 @@ function step!(sim::SBMSimulation)
     r = rand(sim.rng)
     p = sim.move_probabilities
     if r < p[1]
-        return _attempt!(sim, _displacement_move!, 1)
+        return _attempt!(sim, _displacement_move!)
     elseif r < p[1] + p[2]
-        return _attempt!(sim, _crankshaft_move!, 2)
+        return _attempt!(sim, _crankshaft_move!)
     else
-        return _attempt!(sim, _pivot_move!, 3)
+        return _attempt!(sim, _pivot_move!)
     end
 end
 
@@ -381,16 +341,14 @@ end
 # with the new positions, and test. The cosolvent contribution, which is not
 # pairwise, is handled by its own incremental machinery.
 #
-function _attempt!(sim::SBMSimulation, mover::F, itype::Int) where {F<:Function}
-    # choose the move, marking the moved set, but keep the old positions to be
-    # able to compute the energy before the move
-    mover(sim)
-    # positions after the move
+function _attempt!(sim::SBMSimulation, mover::F) where {F<:Function}
+    itype = mover(sim)
+    # back to the positions before the move, which were kept in `sim.xold`
     for (k, b) in enumerate(sim.moved)
         sim.x[b], sim.xold[k] = sim.xold[k], sim.x[b]
     end
     e_before = boundary_energy(sim)
-    # back to the moved positions
+    # and again to the positions after it
     for (k, b) in enumerate(sim.moved)
         sim.x[b], sim.xold[k] = sim.xold[k], sim.x[b]
     end
@@ -432,6 +390,9 @@ function sweep!(sim::SBMSimulation, nsweeps::Integer=1)
     return sim
 end
 
+# The propagation interface shared by the samplers: one step is one sweep here
+propagate!(sim::SBMSimulation, n::Integer) = sweep!(sim, n)
+
 # Reset of the acceptance statistics, after equilibration
 function _reset_statistics!(sim::SBMSimulation)
     fill!(sim.nattempts, 0)
@@ -462,11 +423,18 @@ are recovered from them with [`total_energy`](@ref),
 
 Pass `trajectory_file` a file name to write the frames to disk as they are
 sampled, in the format its extension names (`.dcd`, `.xtc`, `.pdb`, ...). The
-run still returns them in memory; the file is how they outlive the session, and
-because it is written as the run goes, a run that is killed leaves behind every
-frame it had reached. The condition of the run goes in a companion file, so
-that `Simulation(top, file)` reads it back as the same kind of run. See
-[`save_trajectory`](@ref MolSimToolkit.save_trajectory) to write one out afterwards instead.
+run still returns them in memory; the file is how they outlive the session. The
+condition of the run goes in a companion file, so that `Simulation(top, file)`
+reads it back as the same kind of run. See
+[`save_trajectory`](@ref MolSimToolkit.save_trajectory) to write one out
+afterwards instead. An existing file of that name is overwritten.
+
+!!! note "Use `.dcd` for a run that may be killed"
+    An interrupted run (`Ctrl-C`, or an error) closes its files, and what it had
+    sampled is on disk whatever the format. A process that is *killed* does not
+    get to: a `.dcd` file is then still readable, except possibly for its last
+    one or two frames, which may be torn -- read it with
+    `Simulation(top, file; last=n)` -- while an `.xtc` file is not.
 
 !!! note "`save_positions` is what a run costs in memory"
     A frame of an `N`-bead model costs `24N` bytes, so `nsweeps/save_positions` frames
@@ -488,8 +456,6 @@ function simulate!(
     show_progress::Bool=false,
 )
     _check_sampling(nsweeps, save_positions)
-    samples = SBMSamples()
-    writer = _open_writer(trajectory_file, sim.top)
     progress = Progress(nequil + nsweeps; enabled=show_progress, desc="Running SBM MC: ")
     # equilibration, with optional adaptation of the move sizes
     nadapt = max(1, nequil ÷ 20)
@@ -500,38 +466,8 @@ function simulate!(
         end
         next!(progress)
     end
-    fill!(sim.nattempts, 0)
-    fill!(sim.naccepted, 0)
-    # production
-    try
-        for isweep in 1:nsweeps
-            sweep!(sim)
-            if isweep % save_positions == 0
-                _sample!(samples, sim, isweep)
-                _write_sample!(writer, sim.x)
-            end
-            next!(progress)
-        end
-    finally
-        _close_writer(writer)
-    end
-    simulation = MolSimToolkit.Simulation{SBMSimulationType}(SBMTrajectory(sim, samples))
-    isnothing(trajectory_file) || MolSimToolkit._save_trajectory_metadata(simulation, trajectory_file)
-    return simulation
-end
-
-#
-# A run must take at least one sample: a `Simulation` is its frames, and there
-# is no such thing as one with none.
-#
-function _check_sampling(nsweeps::Integer, save_positions::Integer)
-    save_positions >= 1 || throw(ArgumentError("save_positions must be at least 1, got $save_positions"))
-    save_positions <= nsweeps || throw(ArgumentError("""\n
-        Sampling every $save_positions sweeps over $nsweeps would take no sample at all,
-        and a simulation of no frames is nothing to return. Lower `save_positions`.
-
-    """))
-    return nothing
+    _reset_statistics!(sim)
+    return _produce!(sim, nsweeps, save_positions, trajectory_file, progress)
 end
 
 #
@@ -540,19 +476,20 @@ end
 #
 function _adapt_moves!(sim::SBMSimulation, target::Real)
     a = acceptance_ratio(sim)
-    if !isnan(a.displacement)
-        factor = clamp(a.displacement / target, 0.8, 1.25)
-        sim.displacement = clamp(sim.displacement * factor, 1e-3, 5.0)
-    end
-    rot = isnan(a.crankshaft) ? a.pivot : a.crankshaft
-    if !isnan(rot)
-        factor = clamp(rot / target, 0.8, 1.25)
-        sim.rotation = clamp(sim.rotation * factor, 1e-4, π)
-    end
-    fill!(sim.nattempts, 0)
-    fill!(sim.naccepted, 0)
-    return sim
+    sim.displacement = _adapted_displacement(sim.displacement, a.displacement, target)
+    sim.rotation = _adapted_rotation(sim.rotation, a.crankshaft, a.pivot, target)
+    return _reset_statistics!(sim)
 end
+
+# The size of a move after one adaptation interval: changed by at most 25%, and
+# not at all if no move of the type was attempted. Shared with the GPU sampler.
+_adapted_size(size, ratio, target, lo, hi) =
+    isnan(ratio) ? size : clamp(size * clamp(ratio / target, 0.8, 1.25), lo, hi)
+_adapted_displacement(displacement, ratio, target) =
+    _adapted_size(displacement, ratio, target, 1e-3, 5.0)
+# crankshaft and pivot moves share one maximum angle, set by the crankshafts
+_adapted_rotation(rotation, crankshaft, pivot, target) =
+    _adapted_size(rotation, isnan(crankshaft) ? pivot : crankshaft, target, 1e-4, π)
 
 @testitem "SBM Monte Carlo" begin
     using MolSimToolkit.StructureBasedModels: energy
@@ -584,10 +521,24 @@ end
         @test s.energy ≈ total_energy(s) rtol = 1e-8
     end
 
-    # A rigid rotation of the whole chain does not change the energy: the
-    # boundary energy of a move that rotates everything but one bead changes
-    # only through the terms that involve that bead
+    # setting the temperature sets β with it
     @test temperature!(sim, 100.0).β ≈ 1 / (boltzmann_constant * 100.0)
+    @test_throws ArgumentError temperature!(sim, -1.0)
+    @test sim.temperature == 100.0
+
+    # A chain too short to have an internal segment is still sampled, and with a
+    # cosolvent the moves that do nothing leave its state alone
+    short = StructureBasedModel(x0[1:2], ["ALA", "ALA"])
+    for cosolvent in (nothing, SBMCosolvent("urea" => 2.0))
+        s = SBMSimulation(short, x0[1:2]; seed=1, cosolvent)
+        sweep!(s, 20)
+        @test s.energy ≈ total_energy(s) rtol = 1e-8
+    end
+
+    # settings that cannot be sampled with are refused
+    @test_throws ArgumentError SBMSimulation(top, x0; move_probabilities=(0.0, 0.0, 0.0))
+    @test_throws ArgumentError SBMSimulation(top, x0; move_probabilities=(1.0, -0.5, 0.5))
+    @test_throws ArgumentError SBMSimulation(top, x0; max_crankshaft=0)
 
     # Low temperature: the native state is kept; high temperature: it unfolds
     cold = SBMSimulation(top, x0; temperature=50.0, seed=1)

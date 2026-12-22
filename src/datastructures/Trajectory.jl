@@ -7,9 +7,9 @@ the frames are indexed continuously across them.
 
 The type parameter is the source: `Chemfiles.Trajectory` for trajectory files
 on disk, [`PlainCoordinates`](@ref) for frames held in memory. A source is used
-through five internal functions -- `_nframes`, `_nparticles`, `_frame`,
-`_read_step!` and `_close`, plus `_path` for reporting -- and everything below
-is written against those, so a new kind of source needs nothing else.
+through six internal functions -- `_nframes`, `_nparticles`, `_frame`,
+`_read_step!`, `_path` and `_close` -- and everything below is written against
+those, so a new kind of source needs nothing else.
 
 All methods dispatching on `Trajectory` are considered internal.
 

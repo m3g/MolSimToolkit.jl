@@ -112,7 +112,6 @@ function forces!(
         ϕ = atan(dot(cross(b2 / nb2, m1), m2), dot(m1, m2))
         e += _dihedral_energy(d, ϕ)
         dedϕ = _dihedral_dedϕ(d, ϕ)
-        # gradients of ϕ with respect to the four positions
         # ∂ϕ/∂x of the four beads. The coefficients of g2 follow the GROMACS
         # decomposition; the opposite signs (which appear in some references
         # written with the reverse convention for b1) are wrong here and are
@@ -174,7 +173,7 @@ function _repulsion_forces!(
         e = CellListMap.pairwise!(
             function (pair, e)
                 i, j = minmax(pair.i, pair.j)
-                insorted(Int32(j), index.excluded[i]) && return e
+                isexcluded(index, i, j) && return e
                 r = sqrt(pair.d2)
                 dx = x[j] - x[i]
                 g = _repulsion_dedr(top.εnc, top.σnc, r) * (dx / r)
@@ -193,9 +192,6 @@ end
 # the beads i-1, i and i+1. Returns `(Jprev, Jself, Jnext)`; for a terminal or
 # degenerate bead the site is the bead itself and only `Jself` is the identity.
 #
-_cb_jacobians(x::AbstractVector, i::Integer, params::SBMAccessibilityParameters) =
-    _cb_jacobians(x, i, params.cb_offset, params.cb_bisector, params.cb_normal)
-
 function _cb_jacobians(x::AbstractVector, i::Integer, Lcb::Real, wd::Real, wa::Real)
     Id = SMatrix{3,3,Float64}(I)
     Z = zero(SMatrix{3,3,Float64})
@@ -398,31 +394,26 @@ end
     # the chain geometry, which is where it is easiest to get wrong
     for cname in ("urea", "tmao")
         spec = SBMCosolvent(cname; concentration=2.0)
-        state = _init_cosolvent(spec, top, x, Inf)
+        state = _init_cosolvent(spec, top, x)
         fc = [zero(SVector{3,Float64}) for _ in 1:n]
         e = cosolvent_forces!(fc, state, x)
-        @test e ≈ _init_cosolvent(spec, top, x, Inf).energy
+        @test e ≈ _init_cosolvent(spec, top, x).energy
         @test maximum(abs, sum(fc)) < 1e-6
         for i in (1, 2, 5, 25, n - 1, n), c in 1:3
             h = 1e-5
             d = SVector(ntuple(k -> k == c ? h : 0.0, 3))
             xp = copy(x); xp[i] += d
             xm = copy(x); xm[i] -= d
-            num = -(_init_cosolvent(spec, top, xp, Inf).energy -
-                    _init_cosolvent(spec, top, xm, Inf).energy) / (2h)
+            num = -(_init_cosolvent(spec, top, xp).energy -
+                    _init_cosolvent(spec, top, xm).energy) / (2h)
             @test num ≈ fc[i][c] rtol = 1e-4 atol = 1e-6
         end
     end
 
-    # The Cβ Jacobians can be asked for with the parameter set rather than with
-    # the three geometric constants unpacked; both must give the same matrices,
-    # and a terminal bead has no Cβ to displace.
-    using MolSimToolkit.StructureBasedModels: _cb_jacobians, SBMAccessibilityParameters
+    # a terminal bead has no Cβ to displace
+    using MolSimToolkit.StructureBasedModels: _cb_jacobians
     using LinearAlgebra: I
-    par = SBMAccessibilityParameters()
-    @test _cb_jacobians(xnat, 2, par) ===
-          _cb_jacobians(xnat, 2, par.cb_offset, par.cb_bisector, par.cb_normal)
-    Jprev, Jself, Jnext = _cb_jacobians(xnat, 1, par)
+    Jprev, Jself, Jnext = _cb_jacobians(xnat, 1, 2.4, 1.0, -0.9)
     @test Jprev == zero(Jprev)
     @test Jnext == zero(Jnext)
     @test Jself == I

@@ -143,57 +143,11 @@ function _repulsion(top::StructureBasedModel, x::AbstractVector, index::SBMIndex
         e = CellListMap.pairwise!(
             function (pair, e)
                 i, j = minmax(pair.i, pair.j)
-                insorted(Int32(j), index.excluded[i]) && return e
+                isexcluded(index, i, j) && return e
                 return e + _repulsion_energy(top.εnc, top.σnc, pair.d2)
             end,
             sys,
         )
-    end
-    return e
-end
-
-"""
-    bead_energy(top::StructureBasedModel, x::AbstractVector, i::Integer; cutoff=Inf, index=SBMIndex(top))
-
-Sum of all the energy terms that involve bead `i`: the bonds, angles, dihedrals
-and native contacts in which it participates, and its non-native repulsion with
-every other non-excluded bead. This is the quantity needed to compute the energy
-change of a Monte-Carlo move that displaces a single bead.
-
-"""
-function bead_energy(
-    top::StructureBasedModel, x::AbstractVector, i::Integer;
-    cutoff::Real=Inf, index::SBMIndex=SBMIndex(top),
-)
-    e = 0.0
-    for ib in index.bonds[i]
-        b = top.bonds[ib]
-        e += _bond_energy(b, norm(x[b.j] - x[b.i]))
-    end
-    for ia in index.angles[i]
-        a = top.angles[ia]
-        e += _angle_energy(a, _angle(x[a.i], x[a.j], x[a.k]))
-    end
-    for id in index.dihedrals[i]
-        d = top.dihedrals[id]
-        e += _dihedral_energy(d, _dihedral(x[d.i], x[d.j], x[d.k], x[d.l]))
-    end
-    for ic in index.contacts[i]
-        c = top.contacts[ic]
-        dx = x[c.j] - x[c.i]
-        e += _contact_energy(c, dot(dx, dx), top.contact_exponent)
-    end
-    # non-native repulsion of bead i with all the others
-    exc = index.excluded[i]
-    c2 = isinf(cutoff) ? Inf : cutoff^2
-    xi = x[i]
-    for j in eachindex(x)
-        j == i && continue
-        insorted(Int32(j), exc) && continue
-        dx = xi - x[j]
-        d2 = dot(dx, dx)
-        d2 > c2 && continue
-        e += _repulsion_energy(top.εnc, top.σnc, d2)
     end
     return e
 end
@@ -231,7 +185,7 @@ end
 @testitem "SBM energy" begin
     using MolSimToolkit
     using MolSimToolkit.StructureBasedModels: SBMIndex, energy, energy_components,
-        bead_energy, fraction_of_native_contacts, radius_of_gyration, _angle, _dihedral,
+        fraction_of_native_contacts, radius_of_gyration, _angle, _dihedral,
         natoms
     using PDBTools
     using LazyArtifacts
@@ -276,18 +230,6 @@ end
     # The cell-list and the naive evaluations of the repulsion agree
     e_cut = energy_components(top, x; cutoff=30.0)
     @test e_cut.repulsion ≈ e.repulsion rtol = 1e-6
-
-    # bead_energy accounts for every term that involves a bead: displacing a bead
-    # changes the total energy by exactly the change of its bead_energy
-    index = SBMIndex(top)
-    i = 10
-    e0 = energy(top, x; index)
-    eb0 = bead_energy(top, x, i; index)
-    x2 = copy(x)
-    x2[i] += SVector(0.7, -0.3, 0.2)
-    e1 = energy(top, x2; index)
-    eb1 = bead_energy(top, x2, i; index)
-    @test (e1 - e0) ≈ (eb1 - eb0) rtol = 1e-8
 
     # radius of gyration of a cube of side 2 centered at the origin
     corners = [SVector(x, y, z) for x in (-1.0, 1.0), y in (-1.0, 1.0), z in (-1.0, 1.0)]

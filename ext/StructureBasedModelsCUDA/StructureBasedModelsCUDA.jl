@@ -6,7 +6,7 @@ exchange Monte Carlo in which every replica of every condition is one CUDA
 thread block, so a whole campaign of small models runs in a single kernel.
 
 Loaded automatically when CUDA.jl is available. The entry point is
-`sbm_gpu_batch`; see its docstring.
+`simulate!(remds; gpu=true)`; the batch it builds is internal.
 
 """
 module StructureBasedModelsCUDA

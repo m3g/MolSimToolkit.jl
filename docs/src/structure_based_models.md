@@ -153,8 +153,8 @@ trajectories = simulate!(remd; nsweeps=2000, nequil=500)
 
 The replicas run in parallel if Julia is started with several threads. Pass
 `sampler=SBMDynamics` to run the ladder with Langevin dynamics instead of Monte
-Carlo; the configurations are exchanged in either case, so each replica keeps a
-continuous trajectory at its own fixed temperature.
+Carlo; the configurations are exchanged in either case, while each replica keeps
+its own fixed temperature.
 
 ```@example sbm
 remd = SBMReplicaExchange(top, x, 150, 230, 4;
@@ -206,12 +206,12 @@ replica_path(remd, 1; stride=20)'   # the first walker's path up and down
 round.(occupancy_matrix(remd); digits=3)
 ```
 
-This short run makes the point on itself: the acceptance ratios are
-unremarkable, a uniform 0.15–0.35 between every pair, and the occupancy matrix
-is nowhere near the ``1/6 = 0.167`` of a mixed ladder — rows concentrated on
-the cold rungs, others on the hot ones, walkers that have not yet crossed. A
-production run is converged when those rows have flattened, not when the
-acceptance ratios look reasonable.
+This short run makes the point on itself. Most neighbouring pairs exchange
+often, and yet the occupancy matrix is nowhere near the ``1/6 = 0.167`` of a mixed
+ladder: some walkers are found almost only on the cold rungs and the others
+almost only on the hot ones, because few have crossed the folding transition that
+lies between them. A production run is converged when those rows have flattened,
+not when most of the acceptance ratios look reasonable.
 
 ### Checkpoints and restarts
 
@@ -255,7 +255,10 @@ exchange_ratio(remd)
 ```
 
 Since `restart=true` starts from the beginning when the file is not there yet,
-one script serves both the first launch and every continuation of it.
+one script serves both the first launch and every continuation of it. If the
+script also writes its frames with `trajectory_file`, each continuation needs a
+new name for them: a restart refuses to write over the frames of the run it is
+continuing.
 
 ### Running on a GPU
 
@@ -266,16 +269,15 @@ Markov chain inside a single kernel. The sequential dependency of a Metropolis
 chain is *within* a chain, so independent chains batch without approximating
 anything.
 
-Load CUDA.jl and build a batch from the replica-exchange objects you would
-otherwise have run one per process:
+Load CUDA.jl and pass the vector of ladders you would otherwise have run one by
+one, with `gpu=true`:
 
 ```julia
 using MolSimToolkit, CUDA
 
-remds = [SBMReplicaExchange(top, x0, ladder; nexchange=10, cosolvent=c)
-         for c in conditions]
-batch = sbm_gpu_batch(remds)
-trajs = simulate!(batch; nsweeps=10^6, nequil=10^5, save_positions=200)
+remds = [SBMReplicaExchange(top, x0, ladder; title, cosolvent)
+         for (title, cosolvent) in conditions]
+trajs = simulate!(remds; gpu=true, nsweeps=10^6, nequil=10^5, save_positions=200)
 ```
 
 `trajs[i][k]` is the trajectory of replica `k` of condition `i`, an ordinary
@@ -283,6 +285,13 @@ trajs = simulate!(batch; nsweeps=10^6, nequil=10^5, save_positions=200)
 one produced on the CPU. On return the final state of every replica has been
 written back into the `SBMSimulation` objects of `remds`, so
 [`write_checkpoint`](@ref MolSimToolkit.StructureBasedModels.write_checkpoint) and every analysis function work unchanged.
+The random numbers of the device are seeded from those same objects: the `seed`
+of each ladder makes the run reproducible.
+
+The walkers stay on the device during a run, so the record that
+[`exchange_matrix`](@ref), [`replica_path`](@ref) and [`occupancy_matrix`](@ref)
+read gains one row per call of `simulate!`, and not one per exchange attempt as
+on the CPU. [`exchange_ratio`](@ref) is complete in both cases.
 
 There are no cell lists on the device. Every replica holds its coordinates in
 the thread block's shared memory, and the repulsion is a flat parallel loop over
@@ -387,7 +396,7 @@ Pass `precision=Float64` to check a result; expect it to run far slower -- on a
 consumer card, about fifteen times.
 
 The exact recomputation costs about 4% of the run time at `nexchange=10`. If you
-need that back, `simulate!(batch; resync_every=n)` resyncs every `n`th exchange
+need that back, `simulate!(remds; gpu=true, resync_every=n)` resyncs every `n`th exchange
 interval instead and lets the intervening exchanges use the accumulated energy;
 the measured drift of that energy is about 10⁻⁴ kJ/mol per exchange interval,
 four orders of magnitude below kT, so modest values of `n` are safe.
@@ -415,7 +424,7 @@ calculation at every step anyway. Here the two areas are estimated from a
 
 ```math
 S(r) = \frac{1}{1+(r/r_0)^6}, \qquad
-n^{bb}_i = \sum_{|i-j| \geq 2} S(|\mathbf{r}_i - \mathbf{r}_j|), \qquad
+n^{bb}_i = \sum_{|i-j| \geq 1} S(|\mathbf{r}_i - \mathbf{r}_j|), \qquad
 n^{sc}_i = \sum_{|i-j| \geq 1} S(|\mathbf{c}_i - \mathbf{r}_j|)
 ```
 
@@ -423,7 +432,7 @@ where ``\mathbf{c}_i`` is the virtual Cβ site of bead ``i``. The coordinates ar
 mapped onto the areas by
 
 ```math
-\mathrm{ASA}_{bb}(i) = \mathrm{ASA}^{\mathrm{ref}}_{bb}(t) \, A_{bb}(t) \, e^{-(n^{bb}_i/n^{bb}_0(t))^{p_{bb}(t)}},
+\mathrm{ASA}_{bb}(i) = A_{bb}(t) \, e^{-(n^{bb}_i/n^{bb}_0(t))^{p_{bb}(t)}},
 \qquad t = \mathrm{type}_i
 ```
 
@@ -458,8 +467,9 @@ that centroid. Pass `geometry=false` to [`SBMAccessibilityParameters`](@ref) to
 place every virtual Cβ with one offset and direction instead.
 
 Both coordinates are smooth functions of the bead positions, so the resulting
-energy is differentiable and could also be used in a dynamics; and both cost one
-``O(N)`` neighbor sum, the same order as the non-native repulsion already in the
+energy is differentiable, which is what the
+[Langevin dynamics](@ref sbm_dynamics) needs; and both cost one ``O(N)`` neighbor
+sum per bead, the same order as the non-native repulsion already in the
 energy. During a Monte-Carlo simulation the coordinates are updated
 incrementally, at a cost of ``O(N)`` per move.
 
@@ -518,8 +528,8 @@ components,
 
 so the sum over components is folded into a single effective coefficient per
 bead when the state is built. A mixture therefore costs nothing at run time,
-and works unchanged on the GPU and across checkpoints, which store the burial
-coordinates rather than the cosolvent identity.
+and works unchanged on the GPU. A checkpoint does not record which cosolvent a run
+had: the one it is continued with must be the same.
 
 !!! warning "Additivity is an assumption, not a result"
     These simulations cannot test whether real cosolvents add, because the
@@ -674,7 +684,8 @@ trajs = simulate!(prod; gpu=true, nsweeps=10^6, nequil=10^5, save_positions=200,
 
 The production run is the one worth keeping, so it names a file: the frames go
 to disk as they are sampled, one file per condition per rung, and a campaign
-that is killed overnight leaves behind everything it had reached. Reading any
+that is killed overnight leaves behind what it had reached (see the note on
+`.dcd` files in [`simulate!`](@ref)). Reading any
 of them back is `Simulation(top, "production_urea4_07.dcd")`.
 
 Keying the folding temperatures by `title` rather than by position is the
@@ -741,7 +752,8 @@ it is development code, published as supporting information of the work the
 parameters come from, and it uses the accessibility internals directly. The
 constructor accepts any values, so a different coarse-graining can be used
 here without it.
-## Molecular dynamics (Langevin)
+
+## [Molecular dynamics (Langevin)](@id sbm_dynamics)
 
 !!! note "Replica-exchange Monte Carlo is the sampler to reach for"
     Monte Carlo with replica exchange is what the thermodynamics in this
@@ -853,7 +865,7 @@ them, both writing an ordinary trajectory file in the format its extension
 names, through the same library that reads one:
 
 ```julia
-# as the run goes: a run that is killed leaves behind every frame it reached
+# as the run goes, so that the frames survive a crash
 s = simulate!(sim; nsweeps=10^6, save_positions=200, trajectory_file="urea4.dcd")
 
 # or afterwards, from what is already in memory
@@ -944,8 +956,7 @@ scripts use them. Reach them as `MolSimToolkit.StructureBasedModels.name`.
 ```@docs
 MolSimToolkit.StructureBasedModels.energy
 MolSimToolkit.StructureBasedModels.energy_components
-total_energy(::SBMSimulation)
-total_energy(::MolSimToolkit.StructureBasedModels.SBMDynamics)
+total_energy(::MolSimToolkit.StructureBasedModels.SBMSampler)
 MolSimToolkit.StructureBasedModels.forces
 MolSimToolkit.StructureBasedModels.forces!
 ```
@@ -953,6 +964,8 @@ MolSimToolkit.StructureBasedModels.forces!
 ### Sampling primitives
 
 ```@docs
+MolSimToolkit.StructureBasedModels.SBMSampler
+MolSimToolkit.StructureBasedModels.temperature!
 MolSimToolkit.StructureBasedModels.sweep!
 MolSimToolkit.StructureBasedModels.step!
 MolSimToolkit.StructureBasedModels.kinetic_energy

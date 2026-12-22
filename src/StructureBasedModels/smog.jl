@@ -64,7 +64,7 @@ end
     read_smog_topology(filename::AbstractString)
 
 Reads a structure-based model topology from a SMOG/GROMACS topology file
-(`.top`), returning an [`StructureBasedModel`](@ref).
+(`.top`), returning a [`StructureBasedModel`](@ref).
 
 Only the subset of the GROMACS topology format that SMOG writes is supported:
 harmonic bonds and angles (`func 1`), periodic dihedrals (`func 1`), 12-10
@@ -192,7 +192,6 @@ function _nrexcl(sections)
     return parse(Int, fields[2])
 end
 
-
 """
     write_smog_topology(filename::AbstractString, top::StructureBasedModel)
 
@@ -200,8 +199,16 @@ Writes `top` to `filename` in the SMOG/GROMACS topology format, such that the
 model can be simulated with GROMACS (with the SMOG `table.xvg` tabulated
 potentials). Returns `filename`.
 
+Only models with the 12-10 contact potential can be written: the format has no
+record of the exponent, so a 12-6 model would be read as a different one.
+
 """
 function write_smog_topology(filename::AbstractString, top::StructureBasedModel)
+    top.contact_exponent == 10 || throw(ArgumentError("""\n
+        The SMOG format describes 12-10 native contacts only, and this model has
+        12-$(top.contact_exponent) ones (see the `contact_form` keyword of `StructureBasedModel`).
+
+    """))
     nrexcl = SMOG_CA_DEFAULTS.nrexcl
     open(expanduser(filename), "w") do io
         println(io, "; Structure-based topology file written by MolSimToolkit $(MolSimToolkit.version)")
@@ -355,6 +362,11 @@ end
     # every native contact is written as an exclusion and read back as one
     @test issubset(Set((c.i, c.j) for c in prot.contacts), Set(prot2.exclusions))
     rm(tmpp; force=true)
+
+    # the format has no 12-6 contacts: such a model is refused, not turned into
+    # a 12-10 one
+    @test_throws ArgumentError write_smog_topology(tempname() * ".top",
+        StructureBasedModel(read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein"); contact_form=6))
 
     # .gro round-trip
     p = [SVector(0.0, 0.0, 0.0), SVector(3.8, 0.0, 0.0), SVector(3.8, 3.8, 0.0), SVector(0.0, 3.8, 0.0)]

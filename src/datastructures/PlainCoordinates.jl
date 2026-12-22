@@ -60,7 +60,7 @@ end
 # The source interface that `Trajectory` is written against. A source must say
 # how many frames and particles it holds, hand out a `Frame`, refill one at a
 # given step, name itself, and close. Chemfiles files and these in-memory
-# coordinates are the two implementations; a new one needs only these five.
+# coordinates are the two implementations; a new one needs only these six.
 #
 _nframes(pc::PlainCoordinates) = length(pc.coordinates)
 _nparticles(pc::PlainCoordinates) = length(first(pc.coordinates))
@@ -78,8 +78,10 @@ end
 
 # Coordinates held in memory say whether they are periodic, rather than leaving it to
 # be guessed from a zero cell matrix: `nothing` here is a statement that the system has
-# no cell, not a missing record, so it must not warn the way a trajectory file does.
-unitcell(f::Frame{<:PlainCoordinates}) = f.frame.unitcell
+# no cell, not a missing record, so it must not warn the way a trajectory file does. The
+# matrix is what is read, since a `Simulation` may have set a fixed cell on it.
+unitcell(f::Frame{<:PlainCoordinates}) =
+    all(==(0), f.unitcell_matrix) ? nothing : UnitCell(f.unitcell_matrix)
 
 function _read_step!(pc::PlainCoordinates, istep::Integer, f::Frame)
     x = pc.coordinates[istep]
@@ -92,7 +94,7 @@ end
 @testitem "PlainCoordinates" begin
     using MolSimToolkit
     using StaticArrays
-    using PDBTools: UnitCell
+    using PDBTools: UnitCell, Atom
 
     frames = [[SVector(0.0, 0.0, Float64(i)), SVector(1.0, 0.0, 0.0)] for i in 1:4]
     pc = PlainCoordinates(frames)
@@ -114,6 +116,12 @@ end
     pcu = PlainCoordinates(frames; unitcell=[10.0, 10.0, 10.0])
     @test pcu.unitcell isa UnitCell
     @test unitcell(MolSimToolkit._frame(pcu)) ≈ UnitCell([10.0, 10.0, 10.0])
+
+    # or when the simulation is given a fixed cell
+    atoms = [Atom(; name="CA", index=i) for i in 1:2]
+    fixed = Simulation(atoms, pc; unitcell=[20.0, 20.0, 20.0])
+    @test all(unitcell(frame) ≈ UnitCell([20.0, 20.0, 20.0]) for frame in fixed)
+    @test all(isnothing(unitcell(frame)) for frame in Simulation(atoms, pc))
 
     # the two ways to be malformed
     @test_throws ArgumentError PlainCoordinates(Vector{Vector{SVector{3,Float64}}}())

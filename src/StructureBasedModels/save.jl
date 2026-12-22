@@ -27,7 +27,6 @@ _kind_name(::Type{SBMReplicaExchangeType}) = "SBMReplicaExchangeType"
 _kind_from_name(name::AbstractString) =
     name == "SBMReplicaExchangeType" ? SBMReplicaExchangeType : SBMSimulationType
 
-_cosolvent_dict(::Nothing) = nothing
 function _cosolvent_dict(c::SBMCosolvent)
     return Dict{String,Any}(
         "components" => [[name, molarity] for (name, molarity) in c.components],
@@ -45,30 +44,39 @@ function _cosolvent_from_dict(d::AbstractDict)
 end
 _cosolvent_from_dict(::Nothing) = nothing
 
-# Written next to the frames by `save_trajectory`, for a simulation that came
-# from a run of a structure-based model.
-function MolSimToolkit._save_trajectory_metadata(
-    simulation::MolSimToolkit.Simulation{<:AbstractSBMSimulationType}, filename::AbstractString
+#
+# The companion file. `run` is whatever holds the condition of the run, by the
+# same names: the sampler, while the run is going, or the `SBMTrajectory` that
+# came out of it.
+#
+function _write_metadata(
+    trajectory_file::AbstractString, kind::Type{<:AbstractSBMSimulationType},
+    run, cosolvent::Union{Nothing,SBMCosolvent}, sweep::AbstractVector{<:Integer},
 )
-    t = sbm_trajectory(simulation)
-    frames = MolSimToolkit.frame_range(simulation)
     metadata = Dict{String,Any}(
         "format" => "MolSimToolkit structure-based model trajectory",
         "version" => _SBM_METADATA_VERSION,
-        "kind" => _kind_name(MolSimToolkit.simulation_kind(simulation)),
-        "title" => t.title,
-        "temperature" => t.temperature,
-        # TOML has no infinity, and `Inf` is the default cutoff
-        "cutoff" => string(t.cutoff),
-        "nbeads" => natoms(t.top),
-        "sweep" => length(t.sweep) == MolSimToolkit._nframes(t) ? t.sweep[frames] : collect(frames),
+        "kind" => _kind_name(kind),
+        "title" => run.title,
+        "temperature" => run.temperature,
+        "cutoff" => run.cutoff,
+        "nbeads" => natoms(run.top),
+        "sweep" => sweep,
     )
-    cosolvent = _cosolvent_dict(t.cosolvent)
-    isnothing(cosolvent) || (metadata["cosolvent"] = cosolvent)
-    open(sbm_metadata_file(filename), "w") do io
-        TOML.print(io, metadata)
-    end
-    return sbm_metadata_file(filename)
+    isnothing(cosolvent) || (metadata["cosolvent"] = _cosolvent_dict(cosolvent))
+    file = sbm_metadata_file(trajectory_file)
+    open(io -> TOML.print(io, metadata), file, "w")
+    return file
+end
+
+# Written next to the frames by `save_trajectory`, for a simulation that came
+# from a run of a structure-based model.
+function MolSimToolkit._save_trajectory_metadata(simulation::SBMSimulationResult, filename::AbstractString)
+    t = sbm_trajectory(simulation)
+    return _write_metadata(
+        filename, MolSimToolkit.simulation_kind(simulation), t, t.cosolvent,
+        t.sweep[MolSimToolkit.frame_range(simulation)],
+    )
 end
 
 """
@@ -88,7 +96,8 @@ The condition of the run is read from the companion file that
 also how a trajectory that was not written by this package -- a GROMACS run of
 the same model, say -- is given the metadata it never had. Without either, the
 title is empty and the temperature is `NaN`: unknown, rather than quietly
-assumed.
+assumed. The frames of a run that was killed before it finished are numbered
+from 1, since the sweeps they were taken at are written when the run ends.
 
 `frames`, `first`, `last`, `step` and `unitcell` have the same meaning as in
 the other constructors of `Simulation`.
@@ -132,7 +141,7 @@ function MolSimToolkit.Simulation(
         Float64(something(temperature, get(metadata, "temperature", NaN))),
         top,
         something(cosolvent, _cosolvent_from_dict(get(metadata, "cosolvent", nothing)), Some(nothing)),
-        Float64(something(cutoff, parse(Float64, get(metadata, "cutoff", "Inf")))),
+        Float64(something(cutoff, get(metadata, "cutoff", Inf))),
         isnothing(sweep) || length(sweep) != nframes ? collect(1:nframes) : collect(Int, sweep),
         source,
     )
@@ -153,24 +162,64 @@ function _read_metadata(file::AbstractString)
 end
 
 #
-# Writing the frames of a run as it goes. The file is opened before the
-# production loop and closed when it ends, so that a run that is killed leaves
-# behind every frame it had sampled up to then.
+# Where a run accumulates its frames, in memory and -- if a file was asked for --
+# on disk as they come. The `Simulation` is built from it at the end, when the
+# number of frames is known: a source does not have to answer questions about a
+# trajectory that is still growing.
 #
-_open_writer(::Nothing, _) = nothing
-_open_writer(file::AbstractString, top::StructureBasedModel) =
-    MolSimToolkit.TrajectoryWriter(file, model_atoms(top))
+# The companion file is written when the trajectory file is opened, with no
+# sweeps, and again with them when the run ends. A run that is killed then leaves
+# frames that say what they are of, and frames written over those of a previous
+# run are never left beside the metadata of that one.
+#
+struct SBMSamples{Kind<:AbstractSBMSimulationType,S<:SBMSampler}
+    sampler::S
+    sweep::Vector{Int}
+    coordinates::Vector{Vector{SVector{3,Float64}}}
+    file::Union{Nothing,String}
+    writer::Union{Nothing,MolSimToolkit.TrajectoryWriter}
+end
 
-_write_sample!(::Nothing, _) = nothing
-_write_sample!(w::MolSimToolkit.TrajectoryWriter, x::AbstractVector) =
-    MolSimToolkit._write_frame!(w, x)
+function SBMSamples{Kind}(
+    sampler::S, file::Union{Nothing,AbstractString}=nothing,
+) where {Kind<:AbstractSBMSimulationType,S<:SBMSampler}
+    writer = nothing
+    if !isnothing(file)
+        writer = MolSimToolkit.TrajectoryWriter(file, model_atoms(sampler.top))
+        _write_metadata(file, Kind, sampler, _cosolvent_spec(sampler.cosolvent), Int[])
+    end
+    return SBMSamples{Kind,S}(sampler, Int[], Vector{SVector{3,Float64}}[], file, writer)
+end
 
-_close_writer(::Nothing) = nothing
-_close_writer(w::MolSimToolkit.TrajectoryWriter) = close(w)
+_cosolvent_spec(::Nothing) = nothing
+_cosolvent_spec(s::SBMCosolventState) = s.spec
+
+# Records the configuration `x`, sampled at `isweep`
+function _sample!(s::SBMSamples, isweep::Integer, x::AbstractVector)
+    push!(s.sweep, isweep)
+    push!(s.coordinates, copy(x))
+    isnothing(s.writer) || MolSimToolkit._write_frame!(s.writer, x)
+    return s
+end
+
+Base.close(s::SBMSamples) = isnothing(s.writer) ? nothing : close(s.writer)
+
+# What a finished run returns
+function MolSimToolkit.Simulation(s::SBMSamples{Kind}) where {Kind}
+    (; title, temperature, top, cosolvent, cutoff) = s.sampler
+    trajectory = SBMTrajectory(
+        title, temperature, top, _cosolvent_spec(cosolvent), cutoff,
+        s.sweep, MolSimToolkit.PlainCoordinates(s.coordinates),
+    )
+    simulation = MolSimToolkit.Simulation{Kind}(trajectory)
+    isnothing(s.file) || MolSimToolkit._save_trajectory_metadata(simulation, s.file)
+    return simulation
+end
 
 # The file each trajectory of a run is written to, derived from the one stem the
 # caller gives: a ladder tags each rung with its index, a campaign tags each
-# ladder with its title first, so that one name settles a whole campaign.
+# ladder with its title first, so that one name settles a whole campaign. A
+# ladder with no title is tagged with its position in the campaign.
 function _tagged_file(stem::AbstractString, tags...)
     base, extension = splitext(stem)
     isempty(extension) && (extension = ".dcd")
@@ -183,7 +232,17 @@ function _rung_files(stem::AbstractString, n::Integer, tags...)
     return [_tagged_file(stem, tags..., lpad(k, width, '0')) for k in 1:n]
 end
 
-_ladder_tag(remd, i::Integer) = isempty(remd.title) ? string(i) : remd.title
+_ladder_files(::Nothing, remds::AbstractVector) = fill(nothing, length(remds))
+function _ladder_files(stem::AbstractString, remds::AbstractVector)
+    tags = [isempty(remd.title) ? string(i) : remd.title for (i, remd) in enumerate(remds)]
+    allunique(tags) || throw(ArgumentError("""\n
+        The titles of the ladders name the files the campaign writes, and they are not
+        all different: $(join(repr.(tags), ", ")).
+        Ladders with the same title would write over one another.
+
+    """))
+    return [_tagged_file(stem, tag) for tag in tags]
+end
 
 @testitem "SBM trajectories on disk" begin
     using MolSimToolkit
@@ -266,6 +325,31 @@ _ladder_tag(remd, i::Integer) = isempty(remd.title) ? string(i) : remd.title
     @test isfile(joinpath(dir, "scan_none_1.dcd"))
     @test isfile(joinpath(dir, "scan_urea4_4.dcd"))
     @test title(Simulation(top, joinpath(dir, "scan_urea4_4.dcd"))) == "urea4"
+
+    # two ladders of the same title would write to the same files
+    twice = [SBMReplicaExchange(top, x0, ramp; title="urea4", parallel=false) for _ in 1:2]
+    @test_throws ArgumentError simulate!(twice; nsweeps=100, trajectory_file=joinpath(dir, "twice.dcd"))
+    @test !any(startswith("twice"), readdir(dir))
+
+    # a run that never gets to its end says what it was of, and does not inherit
+    # the metadata of the run whose file it is written over
+    using MolSimToolkit.StructureBasedModels: SBMSamples, _sample!
+    other = SBMSimulation(top, x0; title="tmao2", temperature=130.0, seed=1,
+        cosolvent=SBMCosolvent("tmao" => 2.0))
+    save_trajectory(s, file)
+    samples = SBMSamples{SBMSimulationType}(other, file)
+    _sample!(samples, 10, other.x)
+    close(samples)
+    killed = Simulation(top, file)
+    @test (title(killed), temperature(killed)) == ("tmao2", 130.0)
+    @test sbm_trajectory(killed).cosolvent.components == [("tmao" => 2.0)]
+    @test sbm_trajectory(killed).cutoff == Inf
+    @test length(killed) == 1
+
+    # the frames of a subset keep the sweeps they were taken at
+    part = joinpath(dir, "part.dcd")
+    save_trajectory(Simulation(sbm_trajectory(s); step=2), part)
+    @test sbm_trajectory(Simulation(top, part)).sweep == [100, 300]
 
     # and nothing is written when no file is asked for
     before = length(readdir(dir))

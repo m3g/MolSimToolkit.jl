@@ -1,5 +1,5 @@
 #
-# Packing of an StructureBasedModel, an SBMAccessibility and the per-replica state into
+# Packing of a StructureBasedModel, an SBMAccessibility and the per-replica state into
 # flat device arrays.
 #
 # Everything the kernels read about the model lives in exactly two arrays -- one
@@ -53,15 +53,12 @@ struct SBMPhys{T}
     cm::Int32
     ca::T
     cb::T
-    # accessibility / burial. A, n0 and p are not here: they are per-bead, in
-    # the float block (L.oAbb and the rest), because they vary by residue type
+    # accessibility / burial. Everything else about it (A, n0, p, the side-chain
+    # geometry and its r0) is per bead, in the float block, because it varies by
+    # residue type
     r0bb2::T
-    r0sc2::T
-    cboff::T
-    cbbis::T
-    cbnor::T
-    mind::Int32        # backbone: its reference already holds the i+-1 backbones
-    mins::Int32        # side chain: its reference is an isolated residue
+    mind::Int32        # minimum sequence distance of the backbone burial
+    mins::Int32        # and of the side-chain one
     # Monte-Carlo move mix: cumulative probabilities of displacement and
     # crankshaft, so a single uniform deviate selects the move
     p1::T
@@ -77,8 +74,7 @@ function SBMPhys{T}(top::SBM.StructureBasedModel, cutoff::Real, p::NTuple{3}, ma
     return SBMPhys{T}(
         T(top.εnc), T(top.σnc^2), isinf(cutoff) ? T(Inf) : T(cutoff^2),
         Int32(m), T(m / (12 - m)), T(12 / (12 - m)),
-        T(pa.r0_bb^2), T(pa.r0_sc^2),
-        T(pa.cb_offset), T(pa.cb_bisector), T(pa.cb_normal),
+        T(pa.r0_bb^2),
         Int32(pa.min_sequence_distance), Int32(pa.min_sequence_distance_sc),
         T(p[1]), T(p[1] + p[2]), Int32(maxcs), hascos,
     )

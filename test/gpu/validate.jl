@@ -17,7 +17,9 @@
 #      -- validates the acceptance law and the alternation of the pairs, with no
 #      dependence on whether a simulation has converged;
 #   4. ensemble averages of a full replica-exchange run against a CPU run;
-#   5. the same in single and in double precision.
+#   5. the same in single and in double precision;
+#   6. the campaign entry point, `simulate!(remds; gpu=true)`: the seeds, the
+#      files it writes and the state it leaves in the CPU objects.
 #
 # 4 and 5 use a ladder that stays inside the folded basin (130-152 K). Across
 # the folding transition the observables of this model are bimodal and converge
@@ -29,14 +31,14 @@
 using CUDA, MolSimToolkit, PDBTools, LazyArtifacts, StaticArrays
 using Printf, Random, Statistics, Test
 using MolSimToolkit.StructureBasedModels: total_energy, temperature_ladder, natoms,
-    burial!, _cosolvent_energy, exchange_ratio, boltzmann_constant
+    boltzmann_constant, resync!, sbm_gpu_batch, _refresh_cosolvent!
 
 const EXT = Base.get_extension(MolSimToolkit, :StructureBasedModelsCUDA)
 EXT === nothing && error("the CUDA extension is not loaded")
 CUDA.functional() || error("no functional CUDA device")
 
 ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
-const TOP = sbm_topology(ats; warn_chain_breaks=false)
+const TOP = StructureBasedModel(ats; warn_chain_breaks=false)
 const XNAT = [SVector{3,Float64}(position(at)) for at in ats if PDBTools.name(at) == "CA"]
 
 println("device: ", CUDA.name(CUDA.device()),
@@ -57,11 +59,7 @@ function build(conds, nrepl; seed=1, precision=Float64, jitter=0.5, nexchange=10
             for j in eachindex(s.x)
                 s.x[j] += SVector{3,Float64}(jitter * randn(rng), jitter * randn(rng), jitter * randn(rng))
             end
-            if s.cosolvent !== nothing
-                c = s.cosolvent
-                burial!(c.nbb, c.nsc, c.cb, s.x, c.acc)
-                c.energy = _cosolvent_energy(c)
-            end
+            _refresh_cosolvent!(s.cosolvent, s.x)
             s.energy = total_energy(s)
         end
     end
@@ -71,10 +69,11 @@ end
 blockse(v, nblocks=20) = (n = length(v) ÷ nblocks;
     n < 2 ? Inf : std([mean(@view v[(b-1)*n+1:b*n]) for b in 1:nblocks]) / sqrt(nblocks))
 
-function pooled(trajs, k, field)
-    ms = [mean(getfield(trajs[l][k], field)) for l in eachindex(trajs)]
-    ses = [blockse(getfield(trajs[l][k], field)) for l in eachindex(trajs)]
-    w = 1 ./ max.(ses .^ 2, eps())
+# One observable of rung `k`, pooled over the ladders: mean and standard error
+function pooled(trajs, k, observable)
+    v = [observable(t[k]) for t in trajs]
+    ms = mean.(v)
+    w = 1 ./ max.(blockse.(v) .^ 2, eps())
     return sum(w .* ms) / sum(w), sqrt(1 / sum(w))
 end
 
@@ -111,7 +110,7 @@ end
         for (prec, per_move_tol) in ((Float64, 1e-13), (Float32, 1e-5))
             remds, batch = build(conds, 4; seed=11, precision=prec)
             # (a) over one exchange interval, which is what `resync!` bounds
-            MolSimToolkit.StructureBasedModels.resync!(batch)
+            resync!(batch)
             EXT.sweeps!(batch, 10)
             d10 = maximum(abs, EXT.running_energies(batch) .- vec(permutedims(EXT.total_energies(batch))))
             # (b) over a long unresynced stretch
@@ -140,9 +139,9 @@ end
         _, batch = build([nothing], nrepl; seed=5, jitter=0.0)
         # the pairs must alternate exactly as `attempt_exchanges!` alternates
         EXT.set_energies!(batch, zeros(nrepl))
-        @test findall(==(1), EXT.exchange_decide!(batch, 0)) == [1, 3, 5, 7]
+        @test findall(==(1), EXT.exchange_decide!(batch, 1)) == [1, 3, 5, 7]
         EXT.set_energies!(batch, zeros(nrepl))
-        @test findall(==(1), EXT.exchange_decide!(batch, 1)) == [2, 4, 6]
+        @test findall(==(1), EXT.exchange_decide!(batch, 0)) == [2, 4, 6]
         # and the acceptance must follow the Metropolis law
         N = 100_000
         @printf("3. exchange acceptance, %d attempts per point\n", N)
@@ -156,7 +155,7 @@ end
             hits = zeros(Int, nrepl)
             for _ in 1:N
                 EXT.set_energies!(batch, e)
-                f = EXT.exchange_decide!(batch, 0)
+                f = EXT.exchange_decide!(batch, 1)
                 for k in 1:2:nrepl-1
                     hits[k] += f[k]
                 end
@@ -178,31 +177,32 @@ end
     @testset "ensemble averages against a CPU run (folded basin)" begin
         nrepl, nlad = 6, 8
         tmin, tmax = 130.0, 152.0
-        nequil, nprod, nsample = 10_000, 90_000, 50
+        nequil, nprod, save_positions = 10_000, 90_000, 50
         cos = SBMCosolvent("urea"; concentration=2.0)
         lad = temperature_ladder(tmin, tmax, nrepl)
 
         cpu = SBMReplicaExchange(TOP, XNAT, lad; nexchange=10, seed=2024, cosolvent=cos)
-        tcpu = @elapsed tc = simulate!(cpu; nsweeps=nprod, nequil, nsample)
+        tcpu = @elapsed tc = simulate!(cpu; nsweeps=nprod, nequil, save_positions)
         @printf("\n4. CPU reference : 1 ladder x %d replicas, %d sweeps in %6.1f s (%7.1f us per replica-sweep)\n",
                 nrepl, nprod + nequil, tcpu, 1e6 * tcpu / (nprod + nequil) / nrepl)
 
         remds = [SBMReplicaExchange(TOP, XNAT, lad; nexchange=10, seed=3000 + 17i, cosolvent=cos)
                  for i in 1:nlad]
         batch = sbm_gpu_batch(remds; precision=Float32)
-        tg = @elapsed tgt = simulate!(batch; nsweeps=nprod, nequil, nsample)
+        tg = @elapsed tgt = simulate!(batch; nsweeps=nprod, nequil, save_positions)
         @printf("   GPU Float32  : %d ladders x %d replicas, %d sweeps in %6.1f s (%7.1f us per replica-sweep)\n",
                 nlad, nrepl, nprod + nequil, tg, 1e6 * tg / (nprod + nequil) / (nlad * nrepl))
 
-        for (name, field, unit) in (("energy", :energy, "kJ/mol"), ("Q", :contacts, ""),
-                                    ("Rg", :gyration, "A"))
+        for (name, observable, unit) in (("energy", total_energy, "kJ/mol"),
+                                         ("Q", fraction_of_native_contacts, ""),
+                                         ("Rg", radius_of_gyration, "A"))
             @printf("\n   <%s> per temperature (%s)   [%d CPU, %d GPU samples per T]\n",
-                    name, unit, length(tc[1].sweep), nlad * length(tgt[1][1].sweep))
+                    name, unit, length(tc[1]), nlad * length(tgt[1][1]))
             @printf("   %8s %14s %10s %14s %10s %8s\n", "T (K)", "CPU", "+/-", "GPU F32", "+/-", "z")
             for k in 1:nrepl
-                vc = getfield(tc[k], field)
+                vc = observable(tc[k])
                 mc, sc = mean(vc), blockse(vc)
-                mg, sg = pooled(tgt, k, field)
+                mg, sg = pooled(tgt, k, observable)
                 z = abs(mg - mc) / sqrt(sc^2 + sg^2)
                 @printf("   %8.1f %14.4f %10.4f %14.4f %10.4f %8.2f\n", lad[k], mc, sc, mg, sg, z)
                 @test z < 5
@@ -231,21 +231,66 @@ end
             remds = [SBMReplicaExchange(TOP, XNAT, lad; nexchange=10, seed=4000 + 17i, cosolvent=cos)
                      for i in 1:nlad]
             batch = sbm_gpu_batch(remds; precision=prec)
-            t = @elapsed res[prec] = simulate!(batch; nsweeps=nprod, nequil=5_000, nsample=50)
+            t = @elapsed res[prec] = simulate!(batch; nsweeps=nprod, nequil=5_000, save_positions=50)
             @printf("\n5. GPU %-7s : %d x %d replicas, %d sweeps in %6.1f s\n", prec, nlad, nrepl, nprod, t)
         end
         @printf("   %8s %12s %12s %12s %12s %12s %12s\n",
                 "T (K)", "<E> F32", "<E> F64", "<Q> F32", "<Q> F64", "<Rg> F32", "<Rg> F64")
         for k in 1:nrepl
-            g(p, f) = mean(mean(getfield(res[p][l][k], f)) for l in 1:nlad)
-            e32, e64 = g(Float32, :energy), g(Float64, :energy)
-            q32, q64 = g(Float32, :contacts), g(Float64, :contacts)
-            r32, r64 = g(Float32, :gyration), g(Float64, :gyration)
+            g(p, f) = mean(mean(f(res[p][l][k])) for l in 1:nlad)
+            e32, e64 = g(Float32, total_energy), g(Float64, total_energy)
+            q32, q64 = g(Float32, fraction_of_native_contacts), g(Float64, fraction_of_native_contacts)
+            r32, r64 = g(Float32, radius_of_gyration), g(Float64, radius_of_gyration)
             @printf("   %8.1f %12.3f %12.3f %12.4f %12.4f %12.3f %12.3f\n",
                     lad[k], e32, e64, q32, q64, r32, r64)
             @test isapprox(q32, q64; atol=0.01)
             @test isapprox(r32, r64; atol=0.05)
             @test isapprox(e32, e64; atol=2.0)
         end
+    end
+
+    # ---------------------------------------------------------------- 6
+    @testset "campaign entry point" begin
+        lad = temperature_ladder(130.0, 152.0, 4)
+        campaign(seed) = [
+            SBMReplicaExchange(TOP, XNAT, lad; title="none", seed),
+            SBMReplicaExchange(TOP, XNAT, lad; title="urea2", seed=seed + 1,
+                cosolvent=SBMCosolvent("urea" => 2.0)),
+        ]
+        run(remds; kargs...) = simulate!(remds; gpu=true, verbose=false,
+            nsweeps=200, nequil=100, save_positions=50, kargs...)
+        frames(s) = [collect(positions(f)) for f in s]
+
+        # the seed decides the run: the same one repeats it, another does not
+        remds = campaign(1)
+        a = run(remds)
+        @test frames(a[1][1]) == frames(run(campaign(1))[1][1])
+        @test frames(a[1][1]) != frames(run(campaign(2))[1][1])
+        # and running the same objects again goes on, instead of repeating
+        @test frames(run(remds)[1][1]) != frames(a[1][1])
+
+        # what is returned, in the order it was asked for
+        @test [title(first(t)) for t in a] == ["none", "urea2"]
+        @test [temperature(s) for s in a[2]] == lad
+        @test sbm_trajectory(a[2][3]).sweep == 50:50:200
+
+        # the CPU objects are left in the state the device reached
+        for r in remds, s in r.replicas
+            @test s.energy ≈ total_energy(s)
+            isnothing(s.cosolvent) || @test s.cosolvent.nbb ≈
+                SBMSimulation(TOP, s.x; cosolvent=s.cosolvent.spec).cosolvent.nbb
+        end
+
+        # the frames written are the frames returned
+        mktempdir() do dir
+            b = run(campaign(3); trajectory_file=joinpath(dir, "scan.dcd"))
+            back = Simulation(TOP, joinpath(dir, "scan_urea2_3.dcd"))
+            @test (title(back), temperature(back)) == ("urea2", lad[3])
+            @test radius_of_gyration(back) ≈ radius_of_gyration(b[2][3])
+        end
+
+        # a sample is only available at an exchange, and a checkpoint not at all
+        @test_throws ArgumentError run(campaign(1); save_positions=15)
+        @test_throws ArgumentError run(campaign(1); checkpoint="x.ckp")
     end
 end

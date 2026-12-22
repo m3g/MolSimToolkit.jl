@@ -9,7 +9,7 @@ julia --project=test/gpu -e 'using Pkg; Pkg.develop(path="."); Pkg.instantiate()
 julia --project=test/gpu -t 8 test/gpu/validate.jl
 ```
 
-Five checks, in increasing strength:
+Six checks, in increasing strength:
 
 1. **total energy** against `total_energy`, for four cosolvent conditions and
    four configurations. Validates every bonded term, the 12-10 contacts, the
@@ -22,17 +22,19 @@ Five checks, in increasing strength:
    hand. Independent of whether any simulation has converged.
 4. **ensemble averages** of a full replica-exchange run against a CPU run.
 5. **single against double precision.**
+6. **the campaign entry point**, `simulate!(remds; gpu=true)`: the seeds, the
+   files written and the state left in the CPU objects.
 
-Last run on an RTX 4060 Ti / i9-14900KF: **184 passed, 0 failed**, 13m56s.
+Last run on an RTX 4060 Ti / i9-14900KF: **206 passed, 0 failed**, 15m52s.
 
 | check | result |
 |---|---|
-| total energy vs CPU | worst relative difference **2.0e-15** |
-| accumulated vs exact, Float64 | 1.7e-11 kJ/mol per exchange interval (1.2e-15 per move) |
-| accumulated vs exact, Float32 | 8.1e-03 kJ/mol per exchange interval (6.5e-07 per move) |
-| exchange law, 24 points | worst **z = 1.83** |
-| ensemble vs CPU (E, Q, Rg x 6 T) | all **z < 2.2** |
-| Float32 vs Float64 | ΔQ < 0.002, ΔRg < 0.005 Å, ΔE < 0.6 kJ/mol |
+| total energy vs CPU | worst relative difference **1.7e-15** |
+| accumulated vs exact, Float64 | 1.3e-11 kJ/mol per exchange interval (1.4e-15 per move) |
+| accumulated vs exact, Float32 | 3.9e-03 kJ/mol per exchange interval (7.1e-07 per move) |
+| exchange law, 24 points | worst **z = 2.05** |
+| ensemble vs CPU (E, Q, Rg x 6 T) | all **z < 2.5** |
+| Float32 vs Float64 | ΔQ < 0.005, ΔRg < 0.012 Å, ΔE < 1.5 kJ/mol |
 
 ## Why checks 4 and 5 use a 130-152 K ladder
 

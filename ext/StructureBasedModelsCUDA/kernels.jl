@@ -365,6 +365,9 @@ end
 shmem_floats(nb, maxm, nt) = 13 * nb + 3 * maxm + nt + 12
 shmem_bytes(::Type{T}, nb, maxm, nt) where {T} =
     sizeof(T) * shmem_floats(nb, maxm, nt) + sizeof(Int32) * (maxm + 4) + 2 * nb
+# The same for the resync kernel, which always runs in Float64
+resync_shmem_floats(nb, nt) = 8 * nb + nt
+resync_shmem_bytes(nb, nt) = sizeof(Float64) * resync_shmem_floats(nb, nt)
 
 # ------------------------------------------------------------------ MC kernel
 #
@@ -657,7 +660,7 @@ function _kernel_resync!(X, CB, NBB, NSC, ENE, ETOT, COND, cbb, csc,
     tid = Int(threadIdx().x)
     nt = Int(blockDim().x)
     nb = L.nb
-    sh = CuDynamicSharedArray(D, 8 * Int(nb) + nt)
+    sh = CuDynamicSharedArray(D, resync_shmem_floats(Int(nb), nt))
     o = 0
     sx = view(sh, o+1:o+3*Int(nb)); o += 3 * Int(nb)
     scb = view(sh, o+1:o+3*Int(nb)); o += 3 * Int(nb)
@@ -806,7 +809,7 @@ function _kernel_exchange_decide!(BETA, ETOT, RNG2, FLAG, XNATT, XNACC, WALK,
     @inbounds begin
         s0 = RNG2[4lad-3]; s1 = RNG2[4lad-2]; s2 = RNG2[4lad-1]; s3 = RNG2[4lad]
         off = (lad - Int32(1)) * nrepl
-        k = parity + Int32(1)
+        k = Int32(2) - parity   # pairs (1,2), (3,4)... if odd, (2,3), (4,5)... if even
         while k + Int32(1) <= nrepl
             a = off + k
             b = a + Int32(1)

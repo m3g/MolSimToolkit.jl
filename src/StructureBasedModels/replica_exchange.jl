@@ -34,13 +34,16 @@ configuration `x0`. Run it with [`simulate!`](@ref).
   several ladders it is what tells them apart afterwards, so set it: `"urea4"`,
   `"tmao2"`.
 - `nexchange`: number of sweeps between exchange attempts (default: `10`).
+- `sampler`: the sampler each replica is built with, [`SBMSimulation`](@ref) (the
+  default) or [`SBMDynamics`](@ref). With the dynamics, a "sweep" is a time step
+  everywhere below, so `nexchange` should be correspondingly larger.
 - `parallel`: run the replicas in parallel (default: `true`; requires starting
   Julia with multiple threads to have any effect).
-- `seed`: seed of the random number generators; each replica is given a
-  different one, derived from it.
-- every keyword argument of [`SBMSimulation`](@ref) (`cosolvent`, `cutoff`,
-  `displacement`, `rotation`, `move_probabilities`, `max_crankshaft`), applied
-  to all replicas.
+- `seed`: seed of the random number generator of the exchanges, from which the
+  seed of each replica is drawn, or `nothing` for a random seed.
+- every other keyword argument of the sampler (`cosolvent`, `cutoff`,
+  `displacement`, `rotation`, `move_probabilities`, `max_crankshaft` for
+  [`SBMSimulation`](@ref)), applied to all replicas.
 
 ## Example
 
@@ -91,14 +94,17 @@ function SBMReplicaExchange(
     nreplicas >= 2 || throw(ArgumentError("At least two replicas are needed, got $nreplicas"))
     issorted(temperatures) || throw(ArgumentError("The temperatures must be sorted in increasing order."))
     allunique(temperatures) || throw(ArgumentError("The temperatures must all be different."))
-    base = isnothing(seed) ? rand(Random.RandomDevice(), UInt32) : UInt32(seed)
+    nexchange >= 1 || throw(ArgumentError("nexchange must be at least 1, got $nexchange"))
+    # the seeds of the replicas are drawn, and not counted up from `seed`:
+    # ladders with consecutive seeds would otherwise share most of their streams
+    rng = isnothing(seed) ? Random.Xoshiro() : Random.Xoshiro(seed)
     replicas = [
-        sampler(top, x0; title, temperature=T, seed=base + UInt32(i), index, kargs...)
-        for (i, T) in enumerate(temperatures)
+        sampler(top, x0; title, temperature=T, seed=rand(rng, UInt64), index, kargs...)
+        for T in temperatures
     ]
     return SBMReplicaExchange(
         String(title), replicas, collect(Float64, temperatures), Int(nexchange), parallel,
-        Random.Xoshiro(base), zeros(Int, nreplicas - 1), zeros(Int, nreplicas - 1),
+        rng, zeros(Int, nreplicas - 1), zeros(Int, nreplicas - 1),
         collect(Int, 1:nreplicas), Vector{Vector{Int}}(),
     )
 end
@@ -154,7 +160,7 @@ end
 function Base.show(io::IO, ::MIME"text/plain", remd::SBMReplicaExchange)
     r = exchange_ratio(remd)
     print(io, chomp("""
-    SBMReplicaExchange$(isempty(remd.title) ? "" : " \"" * remd.title * "\"") with $(nreplicas(remd)) replicas of $(natoms(first(remd.replicas).top)) beads.
+    SBMReplicaExchange$(_title_label(remd.title)) with $(nreplicas(remd)) replicas of $(natoms(first(remd.replicas).top)) beads.
         temperatures: $(round.(remd.temperatures; digits=2))
         sweeps between exchange attempts: $(remd.nexchange)
         exchange attempts: $(sum(remd.nattempts))
@@ -172,7 +178,7 @@ function _exchange!(a, b)
         a.x[i], b.x[i] = b.x[i], a.x[i]
     end
     a.energy, b.energy = b.energy, a.energy
-    _exchange_cosolvent!(a, b)
+    _exchange_cosolvent!(a.cosolvent, b.cosolvent)
     # the Monte-Carlo sampler keeps no state that depends on the configuration
     # beyond the energy; the dynamics has to recompute its forces
     _after_exchange!(a)
@@ -182,13 +188,11 @@ end
 
 _after_exchange!(::SBMSimulation) = nothing
 
-_exchange_cosolvent!(::SBMSimulation{Nothing}, ::SBMSimulation{Nothing}) = nothing
-
 """
     attempt_exchanges!(remd::SBMReplicaExchange, parity::Integer)
 
 Attempts the exchange of the configurations of the pairs of neighboring replicas
-`(i, i+1)` with `i % 2 == parity`, with the replica-exchange criterion
+`(i, i+1)` for which `i` and `parity` are both even or both odd, with the replica-exchange criterion
 
 `Δ = (βᵢ - βⱼ)*(Eᵢ - Eⱼ)`, accepted with probability `min(1, exp(Δ))`.
 
@@ -259,7 +263,8 @@ A well mixed ladder tends to `1/nreplicas` everywhere; a walker trapped at one
 end shows up as a row concentrated on a few rungs.
 """
 function occupancy_matrix(remd::SBMReplicaExchange)
-    n = nreplicas(remd); h = remd.exchange_history
+    n = nreplicas(remd)
+    h = remd.exchange_history
     p = zeros(Float64, n, n)
     for row in h, (i, w) in enumerate(row)
         p[w, i] += 1
@@ -297,8 +302,9 @@ and returns a vector of [`Simulation`](@ref) of kind
 temperature of its rung.
 
 The arguments have the same meaning as in the single-temperature
-[`simulate!`](@ref) method. The exchange statistics accumulated during the
-equilibration are reset at the end of it.
+[`simulate!`](@ref) method. The exchange statistics, and the record that
+[`exchange_matrix`](@ref), [`replica_path`](@ref) and [`occupancy_matrix`](@ref)
+read, are cleared at the end of the equilibration: they describe the production.
 
 `trajectory_file` is one name for the whole ladder, and the rung index is added
 to it: `"run.dcd"` writes `run_1.dcd` to `run_4.dcd` for four rungs, zero-padded
@@ -317,9 +323,14 @@ from the sweep at which the checkpoint was taken until `nsweeps` is reached.
 The returned simulations then hold only the frames sampled after the restart:
 the ones from before it are in whatever the first run did with them, and a
 checkpoint that has already reached `nsweeps` is an error rather than a run of
-no frames. A run long enough to be worth restarting is usually better written
-to disk as it goes, with a loop over [`attempt_exchanges!`](@ref), than
-accumulated in memory here.
+no frames.
+
+A run long enough to be worth restarting is better written to disk as it goes,
+with `trajectory_file`. Give each continuation a new file name: one that already
+exists is refused when restarting, since writing to it would destroy the frames
+of the first part. Those of the two parts may overlap, because the first one kept
+sampling after its last checkpoint; `sbm_trajectory(simulation).sweep` tells
+where.
 
 If `restart=true` and the file does not exist, the run starts from the
 beginning, equilibration included, which is what makes a single script usable
@@ -344,21 +355,25 @@ function simulate!(
     if restart && isnothing(checkpoint)
         throw(ArgumentError("restart=true needs a checkpoint file name in `checkpoint`."))
     end
-    nex = max(1, remd.nexchange)
-    samples = [SBMSamples() for _ in remd.replicas]
-    files = _rung_files(trajectory_file, length(remd.replicas))
+    files = _rung_files(trajectory_file, nreplicas(remd))
     parity = 0
     isweep = 0
     resuming = restart && isfile(checkpoint)
     if resuming
-        info = read_checkpoint!(remd, checkpoint)
-        isweep = info.sweep
-        parity = info.parity
+        existing = filter(f -> !isnothing(f) && isfile(f), files)
+        isempty(existing) || throw(ArgumentError("""\n
+            Restarting from $checkpoint, but $(first(existing)) already exists: writing to it
+            would destroy the frames of the run being continued. Give another `trajectory_file`.
+
+        """))
+        (; sweep, parity) = read_checkpoint!(remd, checkpoint)
+        isweep = sweep
         isweep < nsweeps || throw(ArgumentError("""\n
             The checkpoint in $checkpoint is already at sweep $isweep, so a run of
             $nsweeps sweeps has nothing left to sample. Raise `nsweeps` to continue it.
 
         """))
+        _check_sampling(nsweeps, save_positions, isweep)
     end
     progress = Progress((resuming ? 0 : nequil) + nsweeps - isweep;
         enabled=show_progress, desc="Running SBM REMD: ")
@@ -368,7 +383,7 @@ function simulate!(
     if !resuming
         iequil = 0
         while iequil < nequil
-            n = min(nex, nequil - iequil)
+            n = min(remd.nexchange, nequil - iequil)
             _sweep_replicas!(remd, n)
             iequil += n
             attempt_exchanges!(remd, parity)
@@ -378,53 +393,55 @@ function simulate!(
                     _adapt_moves!(replica, target_acceptance)
                 end
             end
-            next!(progress, step=n)
+            next!(progress; step=n)
         end
-        fill!(remd.nattempts, 0)
-        fill!(remd.naccepted, 0)
-        for replica in remd.replicas
-            _reset_statistics!(replica)
-        end
+        _reset_statistics!(remd)
     end
-    # production
+    # production, in stretches that end at the next exchange attempt, at the next
+    # sample, or at the end of the run, whichever comes first
+    until_next(period) = period - isweep % period
     last_checkpoint = isweep
-    writers = [_open_writer(f, remd.replicas[k].top) for (k, f) in enumerate(files)]
+    samples = [
+        SBMSamples{SBMReplicaExchangeType}(replica, file)
+        for (replica, file) in zip(remd.replicas, files)
+    ]
     try
         while isweep < nsweeps
-            n = min(nex, nsweeps - isweep)
+            n = min(until_next(remd.nexchange), until_next(save_positions), nsweeps - isweep)
             _sweep_replicas!(remd, n)
-            before = isweep
             isweep += n
-            attempt_exchanges!(remd, parity)
-            parity += 1
-            # sample at every multiple of save_positions contained in the interval just run
-            for s in (before+1):isweep
-                s % save_positions == 0 || continue
-                for (ireplica, replica) in enumerate(remd.replicas)
-                    _sample!(samples[ireplica], replica, s)
-                    _write_sample!(writers[ireplica], replica.x)
+            if isweep % remd.nexchange == 0
+                attempt_exchanges!(remd, parity)
+                parity += 1
+            end
+            if isweep % save_positions == 0
+                for (s, replica) in zip(samples, remd.replicas)
+                    _sample!(s, isweep, replica.x)
                 end
             end
             if !isnothing(checkpoint) && checkpoint_every > 0 && isweep - last_checkpoint >= checkpoint_every
                 write_checkpoint(checkpoint, remd; sweep=isweep, parity)
                 last_checkpoint = isweep
             end
-            next!(progress, step=n)
+            next!(progress; step=n)
         end
         if !isnothing(checkpoint) && isweep > last_checkpoint
             write_checkpoint(checkpoint, remd; sweep=isweep, parity)
         end
     finally
-        foreach(_close_writer, writers)
+        foreach(close, samples)
     end
-    simulations = [
-        MolSimToolkit.Simulation{SBMReplicaExchangeType}(SBMTrajectory(replica, s))
-        for (replica, s) in zip(remd.replicas, samples)
-    ]
-    for (simulation, file) in zip(simulations, files)
-        isnothing(file) || MolSimToolkit._save_trajectory_metadata(simulation, file)
-    end
-    return simulations
+    return [MolSimToolkit.Simulation(s) for s in samples]
+end
+
+# What the equilibration leaves behind besides the configurations: the exchange
+# statistics and the acceptance of the moves. The walkers keep their places.
+function _reset_statistics!(remd::SBMReplicaExchange)
+    fill!(remd.nattempts, 0)
+    fill!(remd.naccepted, 0)
+    empty!(remd.exchange_history)
+    foreach(_reset_statistics!, remd.replicas)
+    return remd
 end
 
 @testitem "SBM replica exchange" begin
@@ -460,11 +477,16 @@ end
     @test_throws ArgumentError SBMReplicaExchange(top, x0, [100.0])
     @test_throws ArgumentError SBMReplicaExchange(top, x0, [100.0, 100.0])
 
+    @test_throws ArgumentError SBMReplicaExchange(top, x0, temperatures; nexchange=0)
+
     trajectories = simulate!(remd; nsweeps=1000, nequil=200, save_positions=50)
     @test length(trajectories) == 4
     @test all(length(t) == 20 for t in trajectories)
     @test all(t isa Simulation{SBMReplicaExchangeType} for t in trajectories)
     @test [temperature(t) for t in trajectories] == temperatures
+    # the record of the exchanges covers the production, as their statistics do
+    @test size(exchange_matrix(remd), 1) == 1000 ÷ 5
+    @test sum(remd.nattempts) == 100 * 2 + 100 * 1 # pairs (1,2) and (3,4), then (2,3)
     # the running energies survived the exchanges
     @test all(r.energy ≈ total_energy(r) for r in remd.replicas)
     # exchanges were attempted and some were accepted
@@ -536,6 +558,19 @@ end
     ends = SBMReplicaExchange(top, x0, first(temperatures), last(temperatures),
         length(temperatures); parallel=false, seed=3)
     @test ends.temperatures ≈ temperatures
+    # every replica, of this ladder and of one with the next seed, has a random
+    # number stream of its own
+    next = SBMReplicaExchange(top, x0, temperatures; parallel=false, seed=4)
+    @test allunique([copy(r.rng) for remd in (fresh, next) for r in remd.replicas])
+
+    # samples are taken at the sweep they are labelled with, also when that is
+    # not a multiple of the exchange interval
+    odd = SBMReplicaExchange(top, x0, temperatures; nexchange=10, parallel=false, seed=5)
+    sampled = first(simulate!(odd; nsweeps=24, save_positions=4))
+    @test sbm_trajectory(sampled).sweep == 4:4:24
+    @test allunique([collect(positions(frame)) for frame in sampled])
+    @test length(odd.exchange_history) == 2
+    @test sum(first(odd.replicas).nattempts) == 24 * length(x0)
     @test nreplicas(ends) == length(temperatures)
 end
 

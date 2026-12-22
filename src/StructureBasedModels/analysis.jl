@@ -58,27 +58,14 @@ julia> mean(total_energy(s))
 function total_energy(simulation::SBMSimulationResult)
     t = sbm_trajectory(simulation)
     index = SBMIndex(t.top)
+    # only the coefficients of the state are used here: the energy is a function
+    # of each configuration, with nothing carried from one frame to the next
+    state = isnothing(t.cosolvent) ? nothing : SBMCosolventState(t.cosolvent, t.top)
     e = Vector{Float64}(undef, length(simulation))
-    # the cosolvent state is built on the first frame and then only refilled:
-    # it holds the per-bead coefficients and the burial buffers, which do not
-    # depend on the configuration
-    state = nothing
     _foreach_configuration(simulation) do iframe, x
-        if !isnothing(t.cosolvent) && isnothing(state)
-            state = _init_cosolvent(t.cosolvent, t.top, x, t.cutoff)
-        end
-        e[iframe] = _configuration_energy(t.top, x, t.cutoff, index, state)
+        e[iframe] = energy(t.top, x; cutoff=t.cutoff, index) + _cosolvent_energy(state, x)
     end
     return e
-end
-
-function _configuration_energy(top, x, cutoff, index, state::Nothing)
-    return energy(top, x; cutoff, index)
-end
-
-function _configuration_energy(top, x, cutoff, index, state::SBMCosolventState)
-    burial!(state.nbb, state.nsc, state.cb, x, state.acc)
-    return energy(top, x; cutoff, index) + _cosolvent_energy(state)
 end
 
 """

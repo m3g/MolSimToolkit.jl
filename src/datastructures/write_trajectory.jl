@@ -62,8 +62,12 @@ function _write_frame!(w::TrajectoryWriter, x::AbstractVector, unitcell_matrix=n
     for i in eachindex(x)
         p[1, i], p[2, i], p[3, i] = x[i][1], x[i][2], x[i][3]
     end
-    if !isnothing(unitcell_matrix) && !all(==(0), unitcell_matrix)
-        Chemfiles.set_cell!(w.frame, Chemfiles.UnitCell(Matrix{Float64}(transpose(unitcell_matrix))))
+    if !isnothing(unitcell_matrix)
+        # set for every frame, also when there is none: `w.frame` still holds the
+        # cell of the previous one
+        cell = all(==(0), unitcell_matrix) ? Chemfiles.UnitCell([0.0, 0.0, 0.0]) :
+            Chemfiles.UnitCell(Matrix{Float64}(transpose(unitcell_matrix)))
+        Chemfiles.set_cell!(w.frame, cell)
     end
     Chemfiles.write(w.trajectory, w.frame)
     return w
@@ -87,7 +91,9 @@ a later one -- or another program -- can read them back with
 `Simulation(pdb_file, filename)`.
 
 The atoms of the simulation supply the names, residues and chains, so a format
-that records them does. A frame with no unit cell is written as such.
+that records them does. A frame with no unit cell is written as such. An existing
+file is overwritten, except the one the simulation itself is reading its frames
+from, which is an error.
 
 For a simulation produced by a structure-based model run, the condition the run
 was of -- its title, temperature, cosolvent and the sweep of each frame -- is
@@ -105,6 +111,9 @@ julia> save_trajectory(sim, "every_tenth.dcd")
 
 """
 function save_trajectory(simulation::Simulation, filename::AbstractString; format::AbstractString="")
+    if isfile(filename) && any(f -> isfile(f) && samefile(f, filename), _trajectory_files(simulation))
+        throw(ArgumentError("Cannot write to $filename: it is the file the frames are being read from."))
+    end
     writer = TrajectoryWriter(filename, simulation.atoms; format)
     try
         for frame in simulation
@@ -145,6 +154,20 @@ _save_trajectory_metadata(::Simulation, ::AbstractString) = nothing
     @test length(back2) == 3
     @test positions(first_frame!(back2)) ≈ positions(first_frame!(part))
     @test frame_index(part) == 1
+
+    # a trajectory is not written over itself
+    @test_throws ArgumentError save_trajectory(back2, out2)
+    @test length(Simulation(test_file("popc_membrane.pdb"), out2)) == 3
+
+    # a frame with no cell does not inherit the cell of the one before it
+    writer = MolSimToolkit.TrajectoryWriter(joinpath(dir, "cells.dcd"), [Atom(; name="CA")])
+    for cell in ([10.0 0 0; 0 10.0 0; 0 0 10.0], zeros(3, 3))
+        MolSimToolkit._write_frame!(writer, [[1.0, 2.0, 3.0]], cell)
+    end
+    close(writer)
+    cells = Simulation([Atom(; name="CA")], joinpath(dir, "cells.dcd"))
+    @test unitcell(get_frame!(cells, 1)) ≈ UnitCell([10.0, 10.0, 10.0])
+    @test all(==(0), get_frame!(cells, 2).unitcell_matrix)
 
     # the format can be asked for instead of being read off the extension; an
     # extension Chemfiles does not know is only writable that way

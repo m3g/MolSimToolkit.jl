@@ -30,7 +30,7 @@ _checkpoint_kind(::SBMSimulation) = _CHECKPOINT_MC
 _checkpoint_kind(::SBMDynamics) = _CHECKPOINT_MD
 _checkpoint_kind(remd::SBMReplicaExchange) = _checkpoint_kind(first(remd.replicas))
 
-_kind_name(kind::Int32) = kind == _CHECKPOINT_MC ? "Monte Carlo" : "dynamics"
+_sampler_name(kind::Int32) = kind == _CHECKPOINT_MC ? "Monte Carlo" : "dynamics"
 
 # Scalars are written in a fixed byte order, so that a checkpoint written on one
 # machine can be read on another.
@@ -123,7 +123,8 @@ function _rd_replica!(io::IO, sim::SBMSimulation)
     _rd!(io, sim.naccepted)
     _rd_rng!(io, sim.rng)
     _rd!(io, sim.x)
-    _restore_cosolvent!(sim)
+    # a function of the configuration, so recomputed rather than stored
+    _refresh_cosolvent!(sim.cosolvent, sim.x)
     return sim
 end
 
@@ -144,21 +145,10 @@ function _rd_replica!(io::IO, dyn::SBMDynamics)
     _rd_rng!(io, dyn.rng)
     _rd!(io, dyn.x)
     _rd!(io, dyn.v)
-    _restore_cosolvent!(dyn)
-    # the forces belong to the configuration that was just read
+    # the forces, and with them the cosolvent state, belong to the configuration
+    # that was just read
     _forces!(dyn)
     return dyn
-end
-
-# The cosolvent burial coordinates are a function of the configuration alone,
-# so they are recomputed rather than stored.
-_restore_cosolvent!(sim) = _restore_cosolvent!(sim.cosolvent, sim.x)
-_restore_cosolvent!(::Nothing, _) = nothing
-
-function _restore_cosolvent!(s::SBMCosolventState, x::AbstractVector)
-    burial!(s.nbb, s.nsc, s.cb, x, s.acc)
-    s.energy = _cosolvent_energy(s)
-    return nothing
 end
 
 _hascosolvent(sim) = isnothing(sim.cosolvent) ? Int64(0) : Int64(1)
@@ -198,7 +188,7 @@ julia> info = read_checkpoint!(remd, "run.ckp")
 ```
 
 """
-function write_checkpoint(path::AbstractString, sim::Union{SBMSimulation,SBMDynamics,SBMReplicaExchange};
+function write_checkpoint(path::AbstractString, sim::Union{SBMSampler,SBMReplicaExchange};
     sweep::Integer=0, parity::Integer=0,
 )
     dir = dirname(abspath(path))
@@ -248,7 +238,7 @@ function _write_checkpoint(io::IO, sim, sweep::Int64, parity::Int64)
     return nothing
 end
 
-_checkpoint_parts(sim::Union{SBMSimulation,SBMDynamics}) = ([sim], [sim.temperature], 0)
+_checkpoint_parts(sim::SBMSampler) = ([sim], [sim.temperature], 0)
 _checkpoint_parts(remd::SBMReplicaExchange) = (remd.replicas, remd.temperatures, remd.nexchange)
 
 """
@@ -271,7 +261,7 @@ the cosolvent burial coordinates and the forces of a dynamics are recomputed
 from the restored configuration.
 
 """
-function read_checkpoint!(sim::Union{SBMSimulation,SBMDynamics,SBMReplicaExchange}, path::AbstractString)
+function read_checkpoint!(sim::Union{SBMSampler,SBMReplicaExchange}, path::AbstractString)
     isfile(path) || throw(ArgumentError("Checkpoint file not found: $path"))
     return open(path, "r") do io
         try
@@ -298,8 +288,8 @@ function _read_checkpoint!(io::IO, sim, path::AbstractString)
     ))
     kind = _rd(io, Int32)
     kind == _checkpoint_kind(sim) || throw(ArgumentError("""\n
-        $path was written by a $(_kind_name(kind)) simulation, but it is being
-        read into a $(_kind_name(_checkpoint_kind(sim))) one.
+        $path was written by a $(_sampler_name(kind)) simulation, but it is being
+        read into a $(_sampler_name(_checkpoint_kind(sim))) one.
 
     """))
     replicas, temperatures, nexchange = _checkpoint_parts(sim)
@@ -481,6 +471,19 @@ end
     # restarting a run that already reached nsweeps has nothing left to sample
     done = mkremd()
     @test_throws ArgumentError simulate!(done; nsweeps=400, nequil=100, checkpoint=sfile, restart=true)
+    # nor does one whose remaining sweeps reach no sample, which is found out
+    # before running them
+    @test_throws ArgumentError simulate!(mkremd(); nsweeps=420, save_positions=50, checkpoint=sfile, restart=true)
+    # the frames of the first part are not written over by the second
+    tfile = joinpath(dir, "run.dcd")
+    cfile2 = joinpath(dir, "run.ckp")
+    simulate!(mkremd(); nsweeps=100, save_positions=50, checkpoint=cfile2, trajectory_file=tfile)
+    @test_throws ArgumentError simulate!(mkremd(); nsweeps=200, save_positions=50,
+        checkpoint=cfile2, restart=true, trajectory_file=tfile)
+    @test length(Simulation(top, joinpath(dir, "run_1.dcd"))) == 2
+    simulate!(mkremd(); nsweeps=200, save_positions=50,
+        checkpoint=cfile2, restart=true, trajectory_file=joinpath(dir, "run_b.dcd"))
+    @test sbm_trajectory(Simulation(top, joinpath(dir, "run_b_1.dcd"))).sweep == [150, 200]
     # restarting from a file that is not there yet starts from the beginning
     fresh = mkremd()
     simulate!(fresh; nsweeps=400, nequil=100, save_positions=50,
