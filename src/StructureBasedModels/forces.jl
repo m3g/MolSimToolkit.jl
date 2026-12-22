@@ -43,11 +43,11 @@ function _normalize_jacobian(v::SVector{3,Float64})
 end
 
 """
-    forces!(f::Vector{<:SVector{3}}, top::StructureBasedModel, x::AbstractVector;
-            cutoff=Inf, index=SBMIndex(top))
+    forces!(f::Vector{<:SVector{3}}, sbm::StructureBasedModel, x::AbstractVector;
+            cutoff=Inf, index=SBMIndex(sbm))
 
 Fills `f` with the forces, in kJ/mol/Å, acting on each bead of the
-configuration `x` of the structure-based model `top`, and returns the total
+configuration `x` of the structure-based model `sbm`, and returns the total
 energy in kJ/mol.
 
 The forces are the negative gradient of [`energy`](@ref), and are tested
@@ -55,12 +55,12 @@ against its finite differences.
 
 """
 function forces!(
-    f::Vector{SVector{3,Float64}}, top::StructureBasedModel, x::AbstractVector;
-    cutoff::Real=Inf, index::SBMIndex=SBMIndex(top),
+    f::Vector{SVector{3,Float64}}, sbm::StructureBasedModel, x::AbstractVector;
+    cutoff::Real=Inf, index::SBMIndex=SBMIndex(sbm),
 )
-    n = natoms(top)
+    n = natoms(sbm)
     (length(x) == n && length(f) == n) || throw(ArgumentError("""\n
-        Got $(length(x)) positions and $(length(f)) force slots for a topology
+        Got $(length(x)) positions and $(length(f)) force slots for a model
         with $n beads.
 
     """))
@@ -68,7 +68,7 @@ function forces!(
     e = 0.0
 
     # bonds
-    for b in top.bonds
+    for b in sbm.bonds
         dx = x[b.j] - x[b.i]
         r = norm(dx)
         e += _bond_energy(b, r)
@@ -78,7 +78,7 @@ function forces!(
     end
 
     # angles
-    for a in top.angles
+    for a in sbm.angles
         v1 = x[a.i] - x[a.j]
         v2 = x[a.k] - x[a.j]
         n1 = norm(v1)
@@ -99,7 +99,7 @@ function forces!(
     end
 
     # dihedrals
-    for d in top.dihedrals
+    for d in sbm.dihedrals
         b1 = x[d.j] - x[d.i]
         b2 = x[d.k] - x[d.j]
         b3 = x[d.l] - x[d.k]
@@ -127,26 +127,26 @@ function forces!(
     end
 
     # native contacts
-    for c in top.contacts
+    for c in sbm.contacts
         dx = x[c.j] - x[c.i]
         r2 = dot(dx, dx)
-        e += _contact_energy(c, r2, top.contact_exponent)
+        e += _contact_energy(c, r2, sbm.contact_exponent)
         r = sqrt(r2)
-        g = _contact_dedr(c, r, top.contact_exponent) * (dx / r)
+        g = _contact_dedr(c, r, sbm.contact_exponent) * (dx / r)
         f[c.i] += g
         f[c.j] -= g
     end
 
     # non-native repulsion
-    e += _repulsion_forces!(f, top, x, index, cutoff)
+    e += _repulsion_forces!(f, sbm, x, index, cutoff)
     return e
 end
 
 function _repulsion_forces!(
-    f::Vector{SVector{3,Float64}}, top::StructureBasedModel, x::AbstractVector,
+    f::Vector{SVector{3,Float64}}, sbm::StructureBasedModel, x::AbstractVector,
     index::SBMIndex, cutoff::Real,
 )
-    n = natoms(top)
+    n = natoms(sbm)
     e = 0.0
     if isinf(cutoff)
         for i in 1:n-1
@@ -156,9 +156,9 @@ function _repulsion_forces!(
                 insorted(Int32(j), exc) && continue
                 dx = x[j] - xi
                 r2 = dot(dx, dx)
-                e += _repulsion_energy(top.εnc, top.σnc, r2)
+                e += _repulsion_energy(sbm.εnc, sbm.σnc, r2)
                 r = sqrt(r2)
-                g = _repulsion_dedr(top.εnc, top.σnc, r) * (dx / r)
+                g = _repulsion_dedr(sbm.εnc, sbm.σnc, r) * (dx / r)
                 f[i] += g
                 f[j] -= g
             end
@@ -176,10 +176,10 @@ function _repulsion_forces!(
                 isexcluded(index, i, j) && return e
                 r = sqrt(pair.d2)
                 dx = x[j] - x[i]
-                g = _repulsion_dedr(top.εnc, top.σnc, r) * (dx / r)
+                g = _repulsion_dedr(sbm.εnc, sbm.σnc, r) * (dx / r)
                 f[i] += g
                 f[j] -= g
-                return e + _repulsion_energy(top.εnc, top.σnc, pair.d2)
+                return e + _repulsion_energy(sbm.εnc, sbm.σnc, pair.d2)
             end,
             sys,
         )
@@ -304,10 +304,10 @@ function cosolvent_forces!(
 end
 
 """
-    forces(top::StructureBasedModel, x::AbstractVector; cutoff=Inf, index=SBMIndex(top))
+    forces(sbm::StructureBasedModel, x::AbstractVector; cutoff=Inf, index=SBMIndex(sbm))
 
 Forces, in kJ/mol/Å, acting on each bead of the configuration `x` of the
-structure-based model `top`. See [`forces!`](@ref) for the in-place version,
+structure-based model `sbm`. See [`forces!`](@ref) for the in-place version,
 which also returns the energy.
 
 ## Example
@@ -315,17 +315,17 @@ which also returns the energy.
 ```julia-repl
 julia> atoms = read_pdb("native.pdb", "protein");
 
-julia> top = StructureBasedModel(atoms);
+julia> sbm = StructureBasedModel(atoms);
 
 julia> x = [SVector{3,Float64}(position(at)) for at in atoms if PDBTools.name(at) == "CA"];
 
-julia> f = forces(top, x);
+julia> f = forces(sbm, x);
 ```
 
 """
-function forces(top::StructureBasedModel, x::AbstractVector; kargs...)
-    f = [zero(SVector{3,Float64}) for _ in 1:natoms(top)]
-    forces!(f, top, x; kargs...)
+function forces(sbm::StructureBasedModel, x::AbstractVector; kargs...)
+    f = [zero(SVector{3,Float64}) for _ in 1:natoms(sbm)]
+    forces!(f, sbm, x; kargs...)
     return f
 end
 
@@ -340,40 +340,40 @@ end
     using Random: Xoshiro
 
     ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
-    top = StructureBasedModel(ats)
+    sbm = StructureBasedModel(ats)
     xnat = [SVector{3,Float64}(position(at)) for at in ats if name(at) == "CA"]
     n = length(xnat)
-    index = SBMIndex(top)
+    index = SBMIndex(sbm)
 
     # A perturbed configuration: at the native structure every bonded term sits
     # at its minimum and the forces would vanish for trivial reasons.
     rng = Xoshiro(1234)
     x = [xi + 0.25 * SVector(randn(rng), randn(rng), randn(rng)) for xi in xnat]
 
-    f = forces(top, x; index)
+    f = forces(sbm, x; index)
     @test length(f) == n
     # the forces of an isolated system sum to zero
     @test maximum(abs, sum(f)) < 1e-9 * maximum(norm, f)
 
     # central finite differences of the energy
-    function numerical(top, x, i, c, index; h=1e-6)
+    function numerical(sbm, x, i, c, index; h=1e-6)
         d = SVector(ntuple(k -> k == c ? h : 0.0, 3))
         xp = copy(x); xp[i] += d
         xm = copy(x); xm[i] -= d
-        return -(energy(top, xp; index) - energy(top, xm; index)) / (2h)
+        return -(energy(sbm, xp; index) - energy(sbm, xm; index)) / (2h)
     end
     for i in (1, 2, 3, 17, 34, n - 2, n - 1, n), c in 1:3
-        @test numerical(top, x, i, c, index) ≈ f[i][c] rtol = 1e-5
+        @test numerical(sbm, x, i, c, index) ≈ f[i][c] rtol = 1e-5
     end
 
     # every term separately, so that an error in one cannot be hidden by the others
     reduced(which) = StructureBasedModel(
-        top.names, top.resnames, top.resnums, top.chains, top.masses,
-        which == :bonds ? top.bonds : similar(top.bonds, 0),
-        which == :angles ? top.angles : similar(top.angles, 0),
-        which == :dihedrals ? top.dihedrals : similar(top.dihedrals, 0),
-        which == :contacts ? top.contacts : similar(top.contacts, 0),
-        top.exclusions, which == :repulsion ? top.εnc : 0.0, top.σnc,
+        sbm.names, sbm.resnames, sbm.resnums, sbm.chains, sbm.masses,
+        which == :bonds ? sbm.bonds : similar(sbm.bonds, 0),
+        which == :angles ? sbm.angles : similar(sbm.angles, 0),
+        which == :dihedrals ? sbm.dihedrals : similar(sbm.dihedrals, 0),
+        which == :contacts ? sbm.contacts : similar(sbm.contacts, 0),
+        sbm.exclusions, which == :repulsion ? sbm.εnc : 0.0, sbm.σnc,
     )
     for which in (:bonds, :angles, :dihedrals, :contacts, :repulsion)
         t = reduced(which)
@@ -385,7 +385,7 @@ end
     end
 
     # the cell-list and the all-pairs evaluations give the same forces
-    fcut = forces(top, x; cutoff=30.0, index)
+    fcut = forces(sbm, x; cutoff=30.0, index)
     for i in eachindex(f)
         @test fcut[i] ≈ f[i] rtol = 1e-6
     end
@@ -394,18 +394,18 @@ end
     # the chain geometry, which is where it is easiest to get wrong
     for cname in ("urea", "tmao")
         spec = SBMCosolvent(cname; concentration=2.0)
-        state = _init_cosolvent(spec, top, x)
+        state = _init_cosolvent(spec, sbm, x)
         fc = [zero(SVector{3,Float64}) for _ in 1:n]
         e = cosolvent_forces!(fc, state, x)
-        @test e ≈ _init_cosolvent(spec, top, x).energy
+        @test e ≈ _init_cosolvent(spec, sbm, x).energy
         @test maximum(abs, sum(fc)) < 1e-6
         for i in (1, 2, 5, 25, n - 1, n), c in 1:3
             h = 1e-5
             d = SVector(ntuple(k -> k == c ? h : 0.0, 3))
             xp = copy(x); xp[i] += d
             xm = copy(x); xm[i] -= d
-            num = -(_init_cosolvent(spec, top, xp).energy -
-                    _init_cosolvent(spec, top, xm).energy) / (2h)
+            num = -(_init_cosolvent(spec, sbm, xp).energy -
+                    _init_cosolvent(spec, sbm, xm).energy) / (2h)
             @test num ≈ fc[i][c] rtol = 1e-4 atol = 1e-6
         end
     end

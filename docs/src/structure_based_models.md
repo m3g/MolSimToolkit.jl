@@ -42,16 +42,16 @@ MolSimToolkit.StructureBasedModels
 
 ```@docs
 StructureBasedModel
-native_contacts
 ```
 
-The topology is built from a native structure, with the native contacts
-determined by default with the shadow map, as SMOG 2 does:
+The model is built from a native structure, with the native contacts
+determined by [`native_contacts`](@ref), by default with the shadow map as SMOG 2
+does:
 
 ```@example sbm
 using MolSimToolkit, PDBTools, LazyArtifacts
 atoms = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
-top = StructureBasedModel(atoms)
+sbm = StructureBasedModel(atoms)
 ```
 
 In the native structure every bonded term sits at its minimum and every contact
@@ -61,12 +61,11 @@ for the small non-native repulsion:
 ```@example sbm
 using MolSimToolkit.StructureBasedModels: energy_components
 x = [ position(at) for at in atoms if name(at) == "CA" ]
-energy_components(top, x)
+energy_components(sbm, x)
 ```
 
 ```@docs
 fraction_of_native_contacts(::StructureBasedModel, ::AbstractVector)
-radius_of_gyration(::AbstractVector)
 ```
 
 The energy of a configuration, and its decomposition into the bonded, contact
@@ -146,7 +145,7 @@ What was computed from them is not stored -- see
 [Reading a run](@ref sbm_reading) below.
 
 ```@example sbm
-sim = SBMSimulation(top, x; temperature=150.0, seed=1)
+sim = SBMSimulation(sbm, x; temperature=150.0, seed=1)
 trajectory = simulate!(sim; nsteps=2000, nequil=500)
 ```
 
@@ -164,7 +163,7 @@ simulate!(::AbstractVector{<:SBMReplicaExchange})
 ```
 
 ```@example sbm
-remd = SBMReplicaExchange(top, x, 150, 230, 6; seed=1)
+remd = SBMReplicaExchange(sbm, x, 150, 230, 6; seed=1)
 trajectories = simulate!(remd; nsteps=2000, nequil=500)
 [ (temperature(t), mean(fraction_of_native_contacts(t))) for t in trajectories ]
 ```
@@ -175,7 +174,7 @@ Carlo; the configurations are exchanged in either case, while each replica keeps
 its own fixed temperature.
 
 ```@example sbm
-remd = SBMReplicaExchange(top, x, 150, 230, 4;
+remd = SBMReplicaExchange(sbm, x, 150, 230, 4;
     sampler=SBMDynamics, nexchange=200, seed=1)
 trajectories = simulate!(remd; nsteps=20000, nequil=2000, save_positions=1000)
 [ (temperature(t), mean(fraction_of_native_contacts(t))) for t in trajectories ]
@@ -211,7 +210,7 @@ MolSimToolkit.remd_data) for Gromacs, so a ladder run here and a ladder run
 there can be judged with the same code.
 
 ```@example sbm
-remd = SBMReplicaExchange(top, x, 150, 230, 6; seed=1)
+remd = SBMReplicaExchange(sbm, x, 150, 230, 6; seed=1)
 simulate!(remd; nsteps=4000, nequil=500)
 round.(exchange_ratio(remd); digits=3)
 ```
@@ -241,8 +240,8 @@ the acceptance statistics — and [`read_checkpoint!`](@ref MolSimToolkit.Struct
 simulation built in the same way. Continuing from a checkpoint reproduces the
 uninterrupted trajectory exactly.
 
-What is saved is the state, not the model: the topology, the temperature ladder
-and the settings are not in the file, and must be rebuilt by the caller. Those
+What is saved is the state only: the model, the temperature ladder and the
+settings are not in the file, and must be rebuilt by the caller. Those
 that can be checked are (the number of replicas and of beads, the sampler, the
 ladder, the presence of a cosolvent) and a mismatch is an error; the contact map
 and the identity and concentration of the cosolvent cannot be, so a checkpoint
@@ -257,7 +256,7 @@ checkpointed every 200 steps:
 
 ```@example sbm
 ckp = joinpath(mktempdir(), "remd.ckp")
-ladder() = SBMReplicaExchange(top, x, 150, 230, 4; seed=1)
+ladder() = SBMReplicaExchange(sbm, x, 150, 230, 4; seed=1)
 simulate!(ladder(); nsteps=1000, nequil=200, checkpoint=ckp, checkpoint_every=200)
 nothing # hide
 ```
@@ -293,7 +292,7 @@ one, with `gpu=true`:
 ```julia
 using MolSimToolkit, CUDA
 
-remds = [SBMReplicaExchange(top, x0, ladder; title, cosolvent)
+remds = [SBMReplicaExchange(sbm, x0, ladder; title, cosolvent)
          for (title, cosolvent) in conditions]
 trajs = simulate!(remds; gpu=true, nsteps=10^6, nequil=10^5, save_positions=200)
 ```
@@ -320,7 +319,7 @@ whatever the cutoff. Nothing is lost by that at the sizes a batched campaign is
 for: building and rebuilding a cell list per block would cost more than the
 pairs it skips.
 
-The ladders must share one topology, one `nexchange`, one move mix and one set
+The ladders must share one model, one `nexchange`, one move mix and one set
 of accessibility parameters; they may differ in temperature, in cosolvent
 identity and concentration, and in starting configuration. Put conditions
 without a cosolvent in a batch of their own: mixing them with cosolvent
@@ -499,7 +498,7 @@ MolSimToolkit.sasa_particles(::SBMAccessibility, ::AbstractVector)
 ```
 
 ```@example sbm
-a = sasa_particles(top, x)
+a = sasa_particles(sbm, x)
 sum(a.backbone), sum(a.sidechain)   # total backbone and side-chain areas, Å²
 ```
 
@@ -507,7 +506,7 @@ The transfer free energy of a coarse-grained configuration can be compared
 directly with the all-atom one, since both return the same object:
 
 ```@example sbm
-transfer_free_energy(top, x, "urea")    # coarse-grained, from the Cα beads
+transfer_free_energy(sbm, x, "urea")    # coarse-grained, from the Cα beads
 ```
 
 ```@example sbm
@@ -525,7 +524,7 @@ Pass an [`SBMCosolvent`](@ref) to the simulation to add the transfer free energy
 to the Hamiltonian:
 
 ```@example sbm
-sim = SBMSimulation(top, x; temperature=170.0, cosolvent=SBMCosolvent("urea"; concentration=4.0), seed=1)
+sim = SBMSimulation(sbm, x; temperature=170.0, cosolvent=SBMCosolvent("urea"; concentration=4.0), seed=1)
 ```
 
 ### Mixtures: counteracting and reinforcing cosolvents
@@ -603,16 +602,16 @@ batched:
 using MolSimToolkit, CUDA, PDBTools, StaticArrays, Statistics
 
 atoms = read_pdb("native.pdb", "protein")
-top   = StructureBasedModel(atoms; warn_chain_breaks=false)
+sbm   = StructureBasedModel(atoms; warn_chain_breaks=false)
 x0    = [SVector{3,Float64}(position(at)) for at in atoms if PDBTools.name(at) == "CA"]
 ramp  = range(90.0, 220.0, 24)
 
 scan = [
-    SBMReplicaExchange(top, x0, ramp; title="none"),
-    SBMReplicaExchange(top, x0, ramp; title="urea2", cosolvent=SBMCosolvent("urea" => 2.0)),
-    SBMReplicaExchange(top, x0, ramp; title="urea4", cosolvent=SBMCosolvent("urea" => 4.0)),
-    SBMReplicaExchange(top, x0, ramp; title="tmao2", cosolvent=SBMCosolvent("tmao" => 2.0)),
-    SBMReplicaExchange(top, x0, ramp; title="tmao4", cosolvent=SBMCosolvent("tmao" => 4.0)),
+    SBMReplicaExchange(sbm, x0, ramp; title="none"),
+    SBMReplicaExchange(sbm, x0, ramp; title="urea2", cosolvent=SBMCosolvent("urea" => 2.0)),
+    SBMReplicaExchange(sbm, x0, ramp; title="urea4", cosolvent=SBMCosolvent("urea" => 4.0)),
+    SBMReplicaExchange(sbm, x0, ramp; title="tmao2", cosolvent=SBMCosolvent("tmao" => 2.0)),
+    SBMReplicaExchange(sbm, x0, ramp; title="tmao4", cosolvent=SBMCosolvent("tmao" => 4.0)),
 ]
 trajs = simulate!(scan; gpu=true, nsteps=200_000, nequil=20_000, save_positions=200)
 ```
@@ -690,11 +689,11 @@ Tf = Dict(r.title => folding_temperature(r, t) for (r, t) in zip(scan, trajs))
 window(name) = range(Tf[name] - 15, Tf[name] + 27, 24)
 
 prod = [
-    SBMReplicaExchange(top, x0, window("none");  title="none"),
-    SBMReplicaExchange(top, x0, window("urea2"); title="urea2", cosolvent=SBMCosolvent("urea" => 2.0)),
-    SBMReplicaExchange(top, x0, window("urea4"); title="urea4", cosolvent=SBMCosolvent("urea" => 4.0)),
-    SBMReplicaExchange(top, x0, window("tmao2"); title="tmao2", cosolvent=SBMCosolvent("tmao" => 2.0)),
-    SBMReplicaExchange(top, x0, window("tmao4"); title="tmao4", cosolvent=SBMCosolvent("tmao" => 4.0)),
+    SBMReplicaExchange(sbm, x0, window("none");  title="none"),
+    SBMReplicaExchange(sbm, x0, window("urea2"); title="urea2", cosolvent=SBMCosolvent("urea" => 2.0)),
+    SBMReplicaExchange(sbm, x0, window("urea4"); title="urea4", cosolvent=SBMCosolvent("urea" => 4.0)),
+    SBMReplicaExchange(sbm, x0, window("tmao2"); title="tmao2", cosolvent=SBMCosolvent("tmao" => 2.0)),
+    SBMReplicaExchange(sbm, x0, window("tmao4"); title="tmao4", cosolvent=SBMCosolvent("tmao" => 4.0)),
 ]
 trajs = simulate!(prod; gpu=true, nsteps=10^6, nequil=10^5, save_positions=200,
                   trajectory_file="production.dcd")
@@ -704,7 +703,7 @@ The production run is the one worth keeping, so it names a file: the frames go
 to disk as they are sampled, one file per condition per rung, and a campaign
 that is killed overnight leaves behind what it had reached (see the note on
 `.dcd` files in [`simulate!`](@ref)). Reading any
-of them back is `Simulation(top, "production_urea4_07.dcd")`.
+of them back is `Simulation(sbm, "production_urea4_07.dcd")`.
 
 Keying the folding temperatures by `title` rather than by position is the
 reason to have set one: the second stage names the condition it wants a window
@@ -807,7 +806,7 @@ The integrator step, the forces and the instantaneous kinetic quantities are
 internal; see [Internals](@ref sbm_internals).
 
 ```@example sbm
-dyn = SBMDynamics(top, x; temperature=150.0, seed=1)
+dyn = SBMDynamics(sbm, x; temperature=150.0, seed=1)
 trajectory = simulate!(dyn; nsteps=20000, nequil=5000, save_positions=1000)
 ```
 
@@ -843,7 +842,7 @@ functions of a configuration, and are recomputed from the frames when they are
 asked for:
 
 ```@example sbm
-sim = SBMSimulation(top, x; title="none", temperature=150.0, seed=1)
+sim = SBMSimulation(sbm, x; title="none", temperature=150.0, seed=1)
 s = simulate!(sim; nsteps=2000, nequil=500, save_positions=100)
 (mean(total_energy(s)), mean(fraction_of_native_contacts(s)), mean(radius_of_gyration(s)))
 ```
@@ -901,11 +900,11 @@ temperature, the cosolvent, the cutoff and the step of each frame. It is what
 lets the run be read back as a run and not merely as coordinates:
 
 ```julia
-back = Simulation(top, "urea4.dcd")   # a Simulation{SBMSimulationType} again
+back = Simulation(sbm, "urea4.dcd")   # a Simulation{SBMSimulationType} again
 mean(fraction_of_native_contacts(back))
 ```
 
-The topology is the one thing that has to be supplied: it is not in the
+The model is the one thing that has to be supplied: it is not in the
 trajectory file, and nothing that reads native contacts or an energy can do
 without it. A trajectory of the same model produced elsewhere -- by GROMACS,
 say -- is read the same way, with the metadata given as keyword arguments since
@@ -920,7 +919,7 @@ sbm_metadata_file
 
 The frames alone do not say which condition they are of. That is in the
 [`SBMTrajectory`](@ref) they are read from, which the `Simulation` holds and
-[`sbm_trajectory`](@ref) returns: the title, the temperature, the topology, the
+[`sbm_trajectory`](@ref) returns: the title, the temperature, the model, the
 cosolvent model and the step at which each frame was taken.
 
 ```@example sbm

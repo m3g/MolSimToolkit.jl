@@ -131,36 +131,36 @@ StructureBasedModel(
 )
 
 """
-    natoms(top::StructureBasedModel)
+    natoms(sbm::StructureBasedModel)
 
 Number of beads (sites) of the model.
 
 """
-natoms(top::StructureBasedModel) = length(top.names)
+natoms(sbm::StructureBasedModel) = length(sbm.names)
 
 """
-    ncontacts(top::StructureBasedModel)
+    ncontacts(sbm::StructureBasedModel)
 
 Number of native contacts of the model.
 
 """
-ncontacts(top::StructureBasedModel) = length(top.contacts)
+ncontacts(sbm::StructureBasedModel) = length(sbm.contacts)
 
-function Base.show(io::IO, ::MIME"text/plain", top::StructureBasedModel)
+function Base.show(io::IO, ::MIME"text/plain", sbm::StructureBasedModel)
     print(io, chomp("""
-    StructureBasedModel with $(natoms(top)) beads and $(ncontacts(top)) native contacts.
-        bonds: $(length(top.bonds))
-        angles: $(length(top.angles))
-        dihedrals: $(length(top.dihedrals))
-        exclusions: $(length(top.exclusions))
-        non-native repulsion: εnc = $(top.εnc) kJ/mol, σnc = $(top.σnc) Å
+    StructureBasedModel with $(natoms(sbm)) beads and $(ncontacts(sbm)) native contacts.
+        bonds: $(length(sbm.bonds))
+        angles: $(length(sbm.angles))
+        dihedrals: $(length(sbm.dihedrals))
+        exclusions: $(length(sbm.exclusions))
+        non-native repulsion: εnc = $(sbm.εnc) kJ/mol, σnc = $(sbm.σnc) Å
     """))
 end
 
 #
 # Per-bead lookup tables, used to compute local energy changes in Monte-Carlo
 # moves and to skip excluded pairs in the non-bonded loop. Built once from the
-# topology, and shared (read-only) by all replicas.
+# model, and shared (read-only) by all replicas.
 #
 struct SBMIndex
     bonds::Vector{Vector{Int32}}       # indices of the bonds that involve each bead
@@ -170,33 +170,33 @@ struct SBMIndex
     excluded::Vector{Vector{Int32}}    # sorted list of beads excluded from the repulsion
 end
 
-function SBMIndex(top::StructureBasedModel)
-    n = natoms(top)
+function SBMIndex(sbm::StructureBasedModel)
+    n = natoms(sbm)
     bonds = [Int32[] for _ in 1:n]
     angles = [Int32[] for _ in 1:n]
     dihedrals = [Int32[] for _ in 1:n]
     contacts = [Int32[] for _ in 1:n]
     excluded = [Int32[] for _ in 1:n]
-    for (ib, b) in enumerate(top.bonds)
+    for (ib, b) in enumerate(sbm.bonds)
         push!(bonds[b.i], ib)
         push!(bonds[b.j], ib)
     end
-    for (ia, a) in enumerate(top.angles)
+    for (ia, a) in enumerate(sbm.angles)
         push!(angles[a.i], ia)
         push!(angles[a.j], ia)
         push!(angles[a.k], ia)
     end
-    for (id, d) in enumerate(top.dihedrals)
+    for (id, d) in enumerate(sbm.dihedrals)
         push!(dihedrals[d.i], id)
         push!(dihedrals[d.j], id)
         push!(dihedrals[d.k], id)
         push!(dihedrals[d.l], id)
     end
-    for (ic, c) in enumerate(top.contacts)
+    for (ic, c) in enumerate(sbm.contacts)
         push!(contacts[c.i], ic)
         push!(contacts[c.j], ic)
     end
-    for (i, j) in top.exclusions
+    for (i, j) in sbm.exclusions
         push!(excluded[i], j)
         push!(excluded[j], i)
     end
@@ -273,7 +273,7 @@ const SMOG_CA_DEFAULTS = (
     using MolSimToolkit
     using MolSimToolkit.StructureBasedModels: SBMBond, SBMAngle, SBMDihedral, SBMContact,
         StructureBasedModel, SBMIndex, isexcluded, natoms, ncontacts
-    top = StructureBasedModel(
+    sbm = StructureBasedModel(
         ["CA", "CA", "CA", "CA"],
         ["ALA", "GLY", "LEU", "SER"],
         Int32[1, 2, 3, 4],
@@ -286,16 +286,16 @@ const SMOG_CA_DEFAULTS = (
         [(Int32(1), Int32(4))],
         1.0, 4.0,
     )
-    @test natoms(top) == 4
-    @test ncontacts(top) == 1
-    index = SBMIndex(top)
+    @test natoms(sbm) == 4
+    @test ncontacts(sbm) == 1
+    index = SBMIndex(sbm)
     @test index.bonds[2] == Int32[1, 2]
     @test index.angles[2] == Int32[1, 2]
     @test index.dihedrals[1] == Int32[1, 2]
     @test index.contacts[4] == Int32[1]
     @test isexcluded(index, 1, 4)
     @test !isexcluded(index, 1, 3)
-    @test occursin("4 beads and 1 native contacts", repr(MIME"text/plain"(), top))
+    @test occursin("4 beads and 1 native contacts", repr(MIME"text/plain"(), sbm))
 end
 
 @testitem "SBM contact form" begin

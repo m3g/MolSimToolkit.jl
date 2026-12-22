@@ -2,12 +2,12 @@ using CUDA, MolSimToolkit, PDBTools, LazyArtifacts, StaticArrays, Printf
 using MolSimToolkit.StructureBasedModels: temperature_ladder, resync!, sbm_gpu_batch
 const EXT = Base.get_extension(MolSimToolkit, :StructureBasedModelsCUDA)
 ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
-top = StructureBasedModel(ats; warn_chain_breaks=false)
+sbm = StructureBasedModel(ats; warn_chain_breaks=false)
 xnat = [SVector{3,Float64}(position(at)) for at in ats if PDBTools.name(at) == "CA"]
 cos = SBMCosolvent("urea"; concentration=2.0)
 
 function bench(prec, nlad, nrepl; nthreads=32, nsw=20, reps=5)
-    remds = [SBMReplicaExchange(top, xnat, temperature_ladder(130.0, 210.0, nrepl);
+    remds = [SBMReplicaExchange(sbm, xnat, temperature_ladder(130.0, 210.0, nrepl);
                                 nexchange=10, seed=i, cosolvent=cos) for i in 1:nlad]
     b = sbm_gpu_batch(remds; precision=prec, threads_per_block=nthreads)
     EXT.steps!(b, 1); CUDA.synchronize()           # warm-up / compile

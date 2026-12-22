@@ -6,7 +6,7 @@
 
 mutable struct SBMCUDABatch{T,R}
     const remds::Vector{R}
-    const top::SBM.StructureBasedModel
+    const sbm::SBM.StructureBasedModel
     const nb::Int
     const nlad::Int
     const nrepl::Int
@@ -77,8 +77,8 @@ function SBM.sbm_gpu_batch(
         Langevin dynamics on the GPU is not implemented.
 
     """))
-    top = remds[1].replicas[1].top
-    all(r -> all(s -> s.top === top, r.replicas), remds) || throw(ArgumentError("""\n
+    sbm = remds[1].replicas[1].sbm
+    all(r -> all(s -> s.sbm === sbm, r.replicas), remds) || throw(ArgumentError("""\n
         All the replicas of a GPU batch must share one StructureBasedModel object.
 
     """))
@@ -94,7 +94,7 @@ function SBM.sbm_gpu_batch(
         got $(unique(r.nexchange for r in remds)).
 
     """))
-    nb = SBM.natoms(top)
+    nb = SBM.natoms(sbm)
     nb >= 4 || throw(ArgumentError("The GPU batch needs at least 4 beads, got $nb."))
     nlad = length(remds)
     nrep = nlad * nrepl
@@ -130,11 +130,11 @@ function SBM.sbm_gpu_batch(
     end
     hascos = acc !== nothing
 
-    index = SBM.SBMIndex(top)
-    layout, Ih, Fh, maskh = pack_topology(T, top, index, acc)
-    _, _, Fh64, _ = pack_topology(Float64, top, index, acc)
-    phys = SBMPhys{T}(top, s1.cutoff, s1.move_probabilities, s1.max_crankshaft, acc, hascos)
-    phys64 = SBMPhys{Float64}(top, s1.cutoff, s1.move_probabilities, s1.max_crankshaft, acc, hascos)
+    index = SBM.SBMIndex(sbm)
+    layout, Ih, Fh, maskh = pack_topology(T, sbm, index, acc)
+    _, _, Fh64, _ = pack_topology(Float64, sbm, index, acc)
+    phys = SBMPhys{T}(sbm, s1.cutoff, s1.move_probabilities, s1.max_crankshaft, acc, hascos)
+    phys64 = SBMPhys{Float64}(sbm, s1.cutoff, s1.move_probabilities, s1.max_crankshaft, acc, hascos)
 
     # per-condition cosolvent coefficients; a ladder without a cosolvent gets
     # zeros, which makes its burial term vanish without a separate kernel
@@ -183,7 +183,7 @@ function SBM.sbm_gpu_batch(
     """))
 
     batch = SBMCUDABatch{T,eltype(remds)}(
-        collect(remds), top, nb, nlad, nrepl, nrep, nexchange, nt, maxm, shmem, shmem64,
+        collect(remds), sbm, nb, nlad, nrepl, nrep, nexchange, nt, maxm, shmem, shmem64,
         layout, phys, phys64,
         CUDA.CuArray(Ih), CUDA.CuArray(Fh), CUDA.CuArray(Fh64), CUDA.CuArray(maskh),
         CUDA.CuArray(cbbh), CUDA.CuArray(csch),
@@ -300,8 +300,8 @@ function SBM._gpu_plan(
     0 < memory_fraction <= 1 ||
         throw(ArgumentError("`memory_fraction` must be in (0, 1], got $memory_fraction."))
     dev = CUDA.device()
-    top = remds[1].replicas[1].top
-    nb = SBM.natoms(top)
+    sbm = remds[1].replicas[1].sbm
+    nb = SBM.natoms(sbm)
     nrepl = length(remds[1].replicas)
     nlad = length(remds)
     s1 = remds[1].replicas[1]
@@ -335,12 +335,12 @@ function SBM._gpu_plan(
     # the number of ladders. Estimated from the index rather than packed for
     # real: this is a budget check, and packing it twice to get the figure
     # exactly right would cost more than the figure is worth.
-    idx = SBM.SBMIndex(top)
+    idx = SBM.SBMIndex(sbm)
     nidx = sum(length, idx.bonds) + sum(length, idx.angles) +
            sum(length, idx.dihedrals) + sum(length, idx.contacts) +
            sum(length, idx.excluded)
-    nterms = length(top.bonds) + length(top.angles) +
-             length(top.dihedrals) + length(top.contacts)
+    nterms = length(sbm.bonds) + length(sbm.angles) +
+             length(sbm.dihedrals) + length(sbm.contacts)
     fixed = sizeof(Int32) * (nidx + 8 * nb) +
             (sizeof(T) + sizeof(Float64)) * 8 * nterms
 
@@ -351,7 +351,7 @@ function SBM._gpu_plan(
     fits >= 1 || throw(ArgumentError("""\n
         A single ladder of $nrepl replicas of this $nb-bead model needs
         $(round(bytes_per_ladder / 1024; digits=1)) kiB on the device, plus
-        $(round(fixed / 1024; digits=1)) kiB for the topology, which does not fit the
+        $(round(fixed / 1024; digits=1)) kiB for the model, which does not fit the
         budget of $(round(memory_fraction * free_bytes / 1024; digits=1)) kiB
         (`memory_fraction` = $memory_fraction of $(round(free_bytes / 1024^2; digits=1)) MiB free).
         Free device memory, raise `memory_fraction`, or use the CPU sampler.

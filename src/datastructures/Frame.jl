@@ -17,14 +17,16 @@ end
 """
     Frame{T}
 
-Structure that contains the data of a trajectory frame. The type parameter is
-the source the frame was read from: `Frame{Chemfiles.Frame}` for a frame of a
-trajectory file, `Frame{<:PlainCoordinates}` for one held in memory.
+A frame of a trajectory: the positions of the atoms and the unit cell. Frames are obtained
+from a [`Simulation`](@ref), and are read with:
 
-Public interface:
+- `positions(::Frame)`: the positions of the atoms, as a vector of [`Point3D`](@ref).
+- `unitcell(::Frame)`: the `UnitCell` of the frame, or `nothing` if the system is not periodic.
 
-- `positions(::Frame)`: returns an array of positions of atoms in the frame.
-- `unitcell(::Frame)`: returns the `UnitCell` object of the frame (or `nothing`, if the system is not periodic).
+`T` is the type of the source the frame is read from: `Chemfiles.Frame` for trajectory
+files, and [`PlainCoordinates`](@ref) for frames held in memory. It is not the kind of the
+simulation, which is a parameter of the [`Simulation`](@ref) only, and an analysis does not
+need to know it: the functions above are the same for every frame.
 
 The fields of `Frame` are considered internal and should not be accessed directly. Use the provided functions instead.
 

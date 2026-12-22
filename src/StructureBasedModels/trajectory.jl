@@ -55,27 +55,27 @@ struct SBMReplicaExchangeType <: AbstractSBMSimulationType end
 const SBMSimulationResult = MolSimToolkit.Simulation{<:AbstractSBMSimulationType}
 
 """
-    model_atoms(top::StructureBasedModel)
+    model_atoms(sbm::StructureBasedModel)
 
-Builds the vector of `PDBTools.Atom` that describes the beads of `top`: one
+Builds the vector of `PDBTools.Atom` that describes the beads of `sbm`: one
 atom per bead, carrying its name, residue name and number, and chain. It is
 what gives a [`Simulation`](@ref) of a structure-based model the topology that
 the selection syntax and the analyses expect.
 
 """
-function model_atoms(top::StructureBasedModel)
+function model_atoms(sbm::StructureBasedModel)
     return [
         PDBTools.Atom(;
             index=i,
             index_pdb=i,
-            name=top.names[i],
-            resname=top.resnames[i],
-            resnum=Int(top.resnums[i]),
+            name=sbm.names[i],
+            resname=sbm.resnames[i],
+            resnum=Int(sbm.resnums[i]),
             residue=i,
-            chain=top.chains[i],
+            chain=sbm.chains[i],
             x=0.0, y=0.0, z=0.0,
         )
-        for i in eachindex(top.names)
+        for i in eachindex(sbm.names)
     ]
 end
 
@@ -95,7 +95,7 @@ Fields:
   given). It says which condition the trajectory belongs to, and is the name to
   write it out under.
 - `temperature`: the temperature of the run, in the reduced units of the model.
-- `top`: the [`StructureBasedModel`](@ref) that was simulated, which is what
+- `sbm`: the [`StructureBasedModel`](@ref) that was simulated, which is what
   lets the analyses recompute anything that is a function of a configuration.
 - `cosolvent`: the [`SBMCosolvent`](@ref) model that was in the Hamiltonian, or
   `nothing`.
@@ -113,7 +113,7 @@ Use [`sbm_trajectory`](@ref) to reach it from the `Simulation` it is inside.
 struct SBMTrajectory{C,S}
     title::String
     temperature::Float64
-    top::StructureBasedModel
+    sbm::StructureBasedModel
     cosolvent::S
     cutoff::Float64
     step::Vector{Int}
@@ -123,7 +123,7 @@ end
 function Base.show(io::IO, ::MIME"text/plain", t::SBMTrajectory)
     print(io, chomp("""
     SBMTrajectory$(_title_label(t.title)) with $(length(t)) frames at T = $(t.temperature)
-        model: $(natoms(t.top)) beads with $(ncontacts(t.top)) native contacts
+        model: $(natoms(t.sbm)) beads with $(ncontacts(t.sbm)) native contacts
         cosolvent: $(_cosolvent_label(t.cosolvent))
         frames: $(MolSimToolkit._nparticles(t)) beads, read from $(MolSimToolkit._path(t))
     """))
@@ -137,7 +137,7 @@ Base.length(t::SBMTrajectory) = MolSimToolkit._nframes(t)
 # through Chemfiles behaves exactly as it would without the wrapper.
 #
 MolSimToolkit._nframes(t::SBMTrajectory) = MolSimToolkit._nframes(t.coordinates)
-MolSimToolkit._nparticles(t::SBMTrajectory) = natoms(t.top)
+MolSimToolkit._nparticles(t::SBMTrajectory) = natoms(t.sbm)
 MolSimToolkit._close(t::SBMTrajectory) = MolSimToolkit._close(t.coordinates)
 MolSimToolkit._path(t::SBMTrajectory) = MolSimToolkit._path(t.coordinates)
 MolSimToolkit._frame(t::SBMTrajectory) = MolSimToolkit._frame(t.coordinates)
@@ -153,7 +153,7 @@ that every analysis that iterates a trajectory works on it unchanged. This is
 what [`simulate!`](@ref) returns; it is only called directly to re-wrap a
 trajectory, for instance with a different frame range.
 
-The atoms are built from the topology the trajectory carries, with
+The atoms are built from the model the trajectory carries, with
 [`model_atoms`](@ref). The kind defaults to [`SBMSimulationType`](@ref); pass
 [`SBMReplicaExchangeType`](@ref) for a rung of a replica-exchange ladder.
 
@@ -163,7 +163,7 @@ the other constructors of `Simulation`.
 ## Example
 
 ```julia-repl
-julia> s = simulate!(SBMSimulation(top, x0; title="urea4"); nsteps=10^5, save_positions=100);
+julia> s = simulate!(SBMSimulation(sbm, x0; title="urea4"); nsteps=10^5, save_positions=100);
 
 julia> second_half = Simulation(sbm_trajectory(s); first=501);
 ```
@@ -173,7 +173,7 @@ function MolSimToolkit.Simulation{Kind}(
     trajectory::SBMTrajectory; kargs...
 ) where {Kind<:MolSimToolkit.AbstractSimulationType}
     return MolSimToolkit.Simulation{Kind}(
-        model_atoms(trajectory.top), MolSimToolkit.Trajectory(trajectory); kargs...
+        model_atoms(trajectory.sbm), MolSimToolkit.Trajectory(trajectory); kargs...
     )
 end
 
@@ -184,7 +184,7 @@ MolSimToolkit.Simulation(trajectory::SBMTrajectory; kargs...) =
     sbm_trajectory(simulation::Simulation)
 
 The [`SBMTrajectory`](@ref) the frames of `simulation` are read from: the
-topology that was simulated, the condition, the temperature and the step at
+model that was simulated, the condition, the temperature and the step at
 which each frame was taken.
 
 """
@@ -237,17 +237,17 @@ end
     using StaticArrays: SVector
 
     ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
-    top = StructureBasedModel(ats)
+    sbm = StructureBasedModel(ats)
     x0 = [SVector{3,Float64}(position(at)) for at in ats if name(at) == "CA"]
 
-    # the atoms built from the topology describe the same chain as the input
-    ma = model_atoms(top)
-    @test length(ma) == natoms(top) == length(x0)
+    # the atoms built from the model describe the same chain as the input
+    ma = model_atoms(sbm)
+    @test length(ma) == natoms(sbm) == length(x0)
     @test [resname(a) for a in ma] == [resname(at) for at in ats if name(at) == "CA"]
     @test [resnum(a) for a in ma] == [resnum(at) for at in ats if name(at) == "CA"]
 
     # a run returns a Simulation whose frames are the sampled configurations
-    sim = SBMSimulation(top, x0; title="none", temperature=140.0, seed=1)
+    sim = SBMSimulation(sbm, x0; title="none", temperature=140.0, seed=1)
     s = simulate!(sim; nsteps=200, save_positions=50)
     @test s isa Simulation{SBMSimulationType}
     @test simulation_kind(s) == SBMSimulationType
@@ -260,7 +260,7 @@ end
     t = sbm_trajectory(s)
     @test t isa SBMTrajectory
     @test t.step == [50, 100, 150, 200]
-    @test t.top === top
+    @test t.sbm === sbm
     @test isnothing(t.cosolvent)
     @test length(t) == 4
     @test occursin("SBMTrajectory \"none\" with 4 frames", repr(MIME"text/plain"(), t))
@@ -277,7 +277,7 @@ end
     @test simulation_kind(Simulation{SBMReplicaExchangeType}(t)) == SBMReplicaExchangeType
 
     # a run that samples nothing says so, instead of returning a simulation with no frames
-    @test_throws ArgumentError simulate!(SBMSimulation(top, x0; seed=1); nsteps=10, save_positions=50)
+    @test_throws ArgumentError simulate!(SBMSimulation(sbm, x0; seed=1); nsteps=10, save_positions=50)
 
     # and a simulation that did not come from a run has no SBM trajectory to give
     other = Simulation(

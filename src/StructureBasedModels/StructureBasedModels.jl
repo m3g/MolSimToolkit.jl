@@ -15,6 +15,8 @@ with the Boltzmann constant in kJ/mol/K) are recovered.
 module StructureBasedModels
 
 import ..MolSimToolkit
+import ..MolSimToolkit: radius_of_gyration
+using ..MolSimToolkit: native_contacts, _pairs_within
 import PDBTools
 import CellListMap
 import Chemfiles
@@ -34,8 +36,8 @@ using ProgressMeter: Progress, next!
 # primitives, the checkpoint readers and writers, the GPU batch, the
 # coarse-grained accessibility internals -- is reachable as
 # `StructureBasedModels.name` and is not exported.
-export StructureBasedModel, native_contacts
-export fraction_of_native_contacts, radius_of_gyration
+export StructureBasedModel
+export fraction_of_native_contacts
 export SBMSimulation, SBMTrajectory, simulate!, acceptance_ratio
 export SBMDynamics
 export SBMReplicaExchange, exchange_ratio
@@ -44,7 +46,7 @@ export SBMAccessibility, SBMAccessibilityParameters, SBMCosolvent
 
 include("./topology.jl")
 include("./GromacsInterface.jl")
-include("./native_contacts.jl")
+include("./construction.jl")
 include("./energy.jl")
 include("./sampler.jl")
 include("./montecarlo.jl")

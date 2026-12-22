@@ -8,7 +8,7 @@
 # launch latency. The win comes from advancing *every* replica of *every*
 # condition in a single kernel, one thread block each. A batch is therefore the
 # natural unit: it owns the replicas of several `SBMReplicaExchange` objects at
-# once, which must all share one topology.
+# once, which must all share one model.
 #
 # The user-facing form of this is `simulate!(remds; gpu=true)`: the batch, its
 # size and the device query are all internal.
@@ -226,12 +226,12 @@ work unchanged on a run that was produced on the GPU.
 using MolSimToolkit, CUDA, PDBTools, StaticArrays
 
 atoms = read_pdb("native.pdb", "protein")
-model = StructureBasedModel(atoms)
+sbm = StructureBasedModel(atoms)
 x = [SVector{3,Float64}(position(at)) for at in atoms if PDBTools.name(at) == "CA"]
 ladder = range(120, 150; length=24)
 
 remds = [
-    SBMReplicaExchange(model, x, ladder; title="urea\$c", cosolvent=SBMCosolvent("urea" => c))
+    SBMReplicaExchange(sbm, x, ladder; title="urea\$c", cosolvent=SBMCosolvent("urea" => c))
     for c in 0.0:0.5:8.0
 ]
 
@@ -309,10 +309,10 @@ end
     using StaticArrays: SVector
     using MolSimToolkit.StructureBasedModels: temperature_ladder
     ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
-    top = StructureBasedModel(ats)
+    sbm = StructureBasedModel(ats)
     x = [SVector{3,Float64}(position(at)) for at in ats if name(at) == "CA"]
     remds = [
-        SBMReplicaExchange(top, x, temperature_ladder(140.0, 160.0, 2);
+        SBMReplicaExchange(sbm, x, temperature_ladder(140.0, 160.0, 2);
             nexchange=10, parallel=false, seed=s)
         for s in 1:2
     ]

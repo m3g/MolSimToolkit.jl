@@ -10,9 +10,9 @@
 #
 
 """
-    SBMSimulation(top::StructureBasedModel, x0::AbstractVector; title="", temperature=120.0, kargs...)
+    SBMSimulation(sbm::StructureBasedModel, x0::AbstractVector; title="", temperature=120.0, kargs...)
 
-A Monte-Carlo simulation of the structure-based model `top`, starting from the
+A Monte-Carlo simulation of the structure-based model `sbm`, starting from the
 configuration `x0` (a vector of 3D positions, in Å). Run it with
 [`simulate!`](@ref).
 
@@ -57,11 +57,11 @@ configuration `x0` (a vector of 3D positions, in Å). Run it with
 ```julia-repl
 julia> atoms = read_pdb("native.pdb", "protein");
 
-julia> top = StructureBasedModel(atoms);
+julia> sbm = StructureBasedModel(atoms);
 
 julia> x = [SVector{3,Float64}(position(at)) for at in atoms if PDBTools.name(at) == "CA"];
 
-julia> sim = SBMSimulation(top, x; temperature=120.0)
+julia> sim = SBMSimulation(sbm, x; temperature=120.0)
 
 julia> traj = simulate!(sim; nsteps=10^4)
 ```
@@ -69,7 +69,7 @@ julia> traj = simulate!(sim; nsteps=10^4)
 """
 mutable struct SBMSimulation{C,R<:Random.AbstractRNG} <: SBMSampler
     const title::String
-    const top::StructureBasedModel
+    const sbm::StructureBasedModel
     const index::SBMIndex
     const x::Vector{SVector{3,Float64}}
     energy::Float64
@@ -92,7 +92,7 @@ mutable struct SBMSimulation{C,R<:Random.AbstractRNG} <: SBMSampler
 end
 
 function SBMSimulation(
-    top::StructureBasedModel, x0::AbstractVector;
+    sbm::StructureBasedModel, x0::AbstractVector;
     title::AbstractString="",
     temperature::Real=120.0,
     cosolvent=nothing,
@@ -102,10 +102,10 @@ function SBMSimulation(
     move_probabilities=(0.2, 0.7, 0.1),
     max_crankshaft::Integer=4,
     seed=nothing,
-    index::SBMIndex=SBMIndex(top),
+    index::SBMIndex=SBMIndex(sbm),
 )
-    n = natoms(top)
-    x = _initial_configuration(top, x0)
+    n = natoms(sbm)
+    x = _initial_configuration(sbm, x0)
     β = _inverse_temperature(temperature)
     if length(move_probabilities) != 3 || any(<(0), move_probabilities) || sum(move_probabilities) <= 0
         throw(ArgumentError("""\n
@@ -118,8 +118,8 @@ function SBMSimulation(
     p = NTuple{3,Float64}(move_probabilities ./ sum(move_probabilities))
     rng = isnothing(seed) ? Random.Xoshiro() : Random.Xoshiro(seed)
     sim = SBMSimulation(
-        String(title), top, index, x, 0.0, Float64(temperature),
-        β, Float64(cutoff), _init_cosolvent(cosolvent, top, x),
+        String(title), sbm, index, x, 0.0, Float64(temperature),
+        β, Float64(cutoff), _init_cosolvent(cosolvent, sbm, x),
         Float64(displacement), Float64(rotation), p, Int(max_crankshaft), rng,
         zeros(Int, 3), zeros(Int, 3),
         fill(false, n), Int32[], Vector{SVector{3,Float64}}(undef, n),
@@ -144,7 +144,7 @@ end
 function Base.show(io::IO, ::MIME"text/plain", sim::SBMSimulation)
     a = acceptance_ratio(sim)
     print(io, chomp("""
-    SBMSimulation$(_title_label(sim.title)) of $(natoms(sim.top)) beads with $(ncontacts(sim.top)) native contacts.
+    SBMSimulation$(_title_label(sim.title)) of $(natoms(sim.sbm)) beads with $(ncontacts(sim.sbm)) native contacts.
         temperature: $(sim.temperature)
         energy: $(sim.energy) kJ/mol
         cosolvent: $(_cosolvent_label(sim.cosolvent))
@@ -170,31 +170,31 @@ _first_moved(inmoved, i, js...) = !any(j -> inmoved[j] & (j < i), js)
 # depend on the total number of bonded terms of the model.
 #
 function boundary_energy(sim::SBMSimulation)
-    (; top, index, x, inmoved) = sim
+    (; sbm, index, x, inmoved) = sim
     e = 0.0
     for i in sim.moved
         # a bond that crosses the boundary has exactly one bead in the moved
         # set, so it is visited exactly once (the same for a native contact)
         for ib in index.bonds[i]
-            b = top.bonds[ib]
+            b = sbm.bonds[ib]
             inmoved[b.i] == inmoved[b.j] && continue
             e += _bond_energy(b, norm(x[b.j] - x[b.i]))
         end
         for ic in index.contacts[i]
-            c = top.contacts[ic]
+            c = sbm.contacts[ic]
             inmoved[c.i] == inmoved[c.j] && continue
             dx = x[c.j] - x[c.i]
-            e += _contact_energy(c, dot(dx, dx), top.contact_exponent)
+            e += _contact_energy(c, dot(dx, dx), sbm.contact_exponent)
         end
         # angles and dihedrals may have more than one bead in the moved set
         for ia in index.angles[i]
-            a = top.angles[ia]
+            a = sbm.angles[ia]
             (inmoved[a.i] == inmoved[a.j] == inmoved[a.k]) && continue
             _first_moved(inmoved, i, a.i, a.j, a.k) || continue
             e += _angle_energy(a, _angle(x[a.i], x[a.j], x[a.k]))
         end
         for id in index.dihedrals[i]
-            d = top.dihedrals[id]
+            d = sbm.dihedrals[id]
             (inmoved[d.i] == inmoved[d.j] == inmoved[d.k] == inmoved[d.l]) && continue
             _first_moved(inmoved, i, d.i, d.j, d.k, d.l) || continue
             e += _dihedral_energy(d, _dihedral(x[d.i], x[d.j], x[d.k], x[d.l]))
@@ -211,7 +211,7 @@ function boundary_energy(sim::SBMSimulation)
             dx = xi - x[j]
             d2 = dot(dx, dx)
             d2 > c2 && continue
-            e += _repulsion_energy(top.εnc, top.σnc, d2)
+            e += _repulsion_energy(sbm.εnc, sbm.σnc, d2)
         end
     end
     return e
@@ -258,7 +258,7 @@ end
 # `_attempt!`.
 #
 function _displacement_move!(sim::SBMSimulation)
-    i = rand(sim.rng, 1:natoms(sim.top))
+    i = rand(sim.rng, 1:natoms(sim.sbm))
     _set_moved!(sim, i:i)
     sim.xold[1] = sim.x[i]
     δ = sim.displacement
@@ -269,7 +269,7 @@ function _displacement_move!(sim::SBMSimulation)
 end
 
 function _crankshaft_move!(sim::SBMSimulation)
-    n = natoms(sim.top)
+    n = natoms(sim.sbm)
     n < 3 && return 2 # there is no internal segment to rotate
     nseg = rand(sim.rng, 1:min(sim.max_crankshaft, n - 2))
     i = rand(sim.rng, 1:(n-nseg-1))
@@ -291,7 +291,7 @@ function _crankshaft_move!(sim::SBMSimulation)
 end
 
 function _pivot_move!(sim::SBMSimulation)
-    n = natoms(sim.top)
+    n = natoms(sim.sbm)
     n < 3 && return 3
     i = rand(sim.rng, 2:(n-1))
     # rotate the shorter of the two tails, to keep the move O(N/2)
@@ -379,7 +379,7 @@ average (what the Monte-Carlo literature calls a *sweep*). Returns `sim`.
 
 """
 function step!(sim::SBMSimulation, nsteps::Integer=1)
-    for _ in 1:nsteps, _ in 1:natoms(sim.top)
+    for _ in 1:nsteps, _ in 1:natoms(sim.sbm)
         _attempt_move!(sim)
     end
     return sim
@@ -421,7 +421,7 @@ are recovered from them with [`total_energy`](@ref),
 Pass `trajectory_file` a file name to write the frames to disk as they are
 sampled, in the format its extension names (`.dcd`, `.xtc`, `.pdb`, ...). The
 run still returns them in memory; the file is how they outlive the session. The
-condition of the run goes in a companion file, so that `Simulation(top, file)`
+condition of the run goes in a companion file, so that `Simulation(sbm, file)`
 reads it back as the same kind of run. See
 [`save_trajectory`](@ref MolSimToolkit.save_trajectory) to write one out
 afterwards instead. An existing file of that name is overwritten.
@@ -431,7 +431,7 @@ afterwards instead. An existing file of that name is overwritten.
     sampled is on disk whatever the format. A process that is *killed* does not
     get to: a `.dcd` file is then still readable, except possibly for its last
     one or two frames, which may be torn -- read it with
-    `Simulation(top, file; last=n)` -- while an `.xtc` file is not.
+    `Simulation(sbm, file; last=n)` -- while an `.xtc` file is not.
 
 !!! note "`save_positions` is what a run costs in memory"
     A frame of an `N`-bead model costs `24N` bytes, so `nsteps/save_positions` frames
@@ -498,12 +498,12 @@ _adapted_rotation(rotation, crankshaft, pivot, target) =
     using StaticArrays: SVector
 
     ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
-    top = StructureBasedModel(ats)
+    sbm = StructureBasedModel(ats)
     x0 = [SVector{3,Float64}(position(at)) for at in ats if name(at) == "CA"]
 
     # The running energy must follow the energy computed from scratch
-    sim = SBMSimulation(top, x0; temperature=120.0, seed=1234)
-    @test sim.energy ≈ -1.0 * length(top.contacts) atol = 1.0
+    sim = SBMSimulation(sbm, x0; temperature=120.0, seed=1234)
+    @test sim.energy ≈ -1.0 * length(sbm.contacts) atol = 1.0
     step!(sim, 50)
     @test sim.energy ≈ total_energy(sim) rtol = 1e-8
     a = acceptance_ratio(sim)
@@ -513,7 +513,7 @@ _adapted_rotation(rotation, crankshaft, pivot, target) =
 
     # Every move type keeps the running energy consistent
     for p in ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
-        s = SBMSimulation(top, x0; temperature=120.0, seed=42, move_probabilities=p)
+        s = SBMSimulation(sbm, x0; temperature=120.0, seed=42, move_probabilities=p)
         step!(s, 20)
         @test s.energy ≈ total_energy(s) rtol = 1e-8
     end
@@ -533,14 +533,14 @@ _adapted_rotation(rotation, crankshaft, pivot, target) =
     end
 
     # settings that cannot be sampled with are refused
-    @test_throws ArgumentError SBMSimulation(top, x0; move_probabilities=(0.0, 0.0, 0.0))
-    @test_throws ArgumentError SBMSimulation(top, x0; move_probabilities=(1.0, -0.5, 0.5))
-    @test_throws ArgumentError SBMSimulation(top, x0; max_crankshaft=0)
+    @test_throws ArgumentError SBMSimulation(sbm, x0; move_probabilities=(0.0, 0.0, 0.0))
+    @test_throws ArgumentError SBMSimulation(sbm, x0; move_probabilities=(1.0, -0.5, 0.5))
+    @test_throws ArgumentError SBMSimulation(sbm, x0; max_crankshaft=0)
 
     # Low temperature: the native state is kept; high temperature: it unfolds
-    cold = SBMSimulation(top, x0; temperature=50.0, seed=1)
+    cold = SBMSimulation(sbm, x0; temperature=50.0, seed=1)
     traj_cold = simulate!(cold; nsteps=300, nequil=100, save_positions=10)
-    hot = SBMSimulation(top, x0; temperature=400.0, seed=1)
+    hot = SBMSimulation(sbm, x0; temperature=400.0, seed=1)
     traj_hot = simulate!(hot; nsteps=300, nequil=100, save_positions=10)
     @test length(traj_cold) == 30
     qcold = sum(fraction_of_native_contacts(traj_cold)) / length(traj_cold)
@@ -553,13 +553,13 @@ _adapted_rotation(rotation, crankshaft, pivot, target) =
         repr(MIME"text/plain"(), sbm_trajectory(traj_cold)))
 
     # Saving positions
-    s = SBMSimulation(top, x0; temperature=120.0, seed=7)
+    s = SBMSimulation(sbm, x0; temperature=120.0, seed=7)
     traj = simulate!(s; nsteps=20, save_positions=10)
     @test length(traj) == 2
-    @test length(positions(first_frame!(traj))) == natoms(top)
+    @test length(positions(first_frame!(traj))) == natoms(sbm)
 
     # Adaptation changes the move sizes but is confined to the equilibration
-    s = SBMSimulation(top, x0; temperature=120.0, seed=3, displacement=5.0)
+    s = SBMSimulation(sbm, x0; temperature=120.0, seed=3, displacement=5.0)
     simulate!(s; nsteps=10, nequil=200, save_positions=10)
     @test s.displacement < 5.0
 end

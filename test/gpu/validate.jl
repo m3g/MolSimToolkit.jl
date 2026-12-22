@@ -38,19 +38,19 @@ EXT === nothing && error("the CUDA extension is not loaded")
 CUDA.functional() || error("no functional CUDA device")
 
 ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
-const TOP = StructureBasedModel(ats; warn_chain_breaks=false)
+const SBM = StructureBasedModel(ats; warn_chain_breaks=false)
 const XNAT = [SVector{3,Float64}(position(at)) for at in ats if PDBTools.name(at) == "CA"]
 
 println("device: ", CUDA.name(CUDA.device()),
         "  cc ", CUDA.capability(CUDA.device()),
         "  host threads: ", Threads.nthreads())
 @printf("model: %d beads, %d bonds, %d angles, %d dihedrals, %d contacts\n",
-        natoms(TOP), length(TOP.bonds), length(TOP.angles),
-        length(TOP.dihedrals), length(TOP.contacts))
+        natoms(SBM), length(SBM.bonds), length(SBM.angles),
+        length(SBM.dihedrals), length(SBM.contacts))
 
 function build(conds, nrepl; seed=1, precision=Float64, jitter=0.5, nexchange=10,
                tmin=130.0, tmax=210.0)
-    remds = [SBMReplicaExchange(TOP, XNAT, temperature_ladder(tmin, tmax, nrepl);
+    remds = [SBMReplicaExchange(SBM, XNAT, temperature_ladder(tmin, tmax, nrepl);
                                 nexchange, seed=seed + 31i, cosolvent=c)
              for (i, c) in enumerate(conds)]
     if jitter > 0
@@ -116,7 +116,7 @@ end
             # (b) over a long unresynced stretch
             nsw = 500
             EXT.steps!(batch, nsw)
-            nmoves = nsw * natoms(TOP)
+            nmoves = nsw * natoms(SBM)
             dlong = maximum(abs, EXT.running_energies(batch) .- vec(permutedims(EXT.total_energies(batch))))
             @printf("2. %-7s drift of the accumulated energy: %.2e kJ/mol over one exchange interval, %.2e over %d moves (%.1e per move)\n",
                     prec, d10, dlong, nmoves, dlong / nmoves)
@@ -181,12 +181,12 @@ end
         cos = SBMCosolvent("urea"; concentration=2.0)
         lad = temperature_ladder(tmin, tmax, nrepl)
 
-        cpu = SBMReplicaExchange(TOP, XNAT, lad; nexchange=10, seed=2024, cosolvent=cos)
+        cpu = SBMReplicaExchange(SBM, XNAT, lad; nexchange=10, seed=2024, cosolvent=cos)
         tcpu = @elapsed tc = simulate!(cpu; nsteps=nprod, nequil, save_positions)
         @printf("\n4. CPU reference : 1 ladder x %d replicas, %d steps in %6.1f s (%7.1f us per replica-step)\n",
                 nrepl, nprod + nequil, tcpu, 1e6 * tcpu / (nprod + nequil) / nrepl)
 
-        remds = [SBMReplicaExchange(TOP, XNAT, lad; nexchange=10, seed=3000 + 17i, cosolvent=cos)
+        remds = [SBMReplicaExchange(SBM, XNAT, lad; nexchange=10, seed=3000 + 17i, cosolvent=cos)
                  for i in 1:nlad]
         batch = sbm_gpu_batch(remds; precision=Float32)
         tg = @elapsed tgt = simulate!(batch; nsteps=nprod, nequil, save_positions)
@@ -228,7 +228,7 @@ end
         lad = temperature_ladder(130.0, 152.0, nrepl)
         res = Dict()
         for prec in (Float32, Float64)
-            remds = [SBMReplicaExchange(TOP, XNAT, lad; nexchange=10, seed=4000 + 17i, cosolvent=cos)
+            remds = [SBMReplicaExchange(SBM, XNAT, lad; nexchange=10, seed=4000 + 17i, cosolvent=cos)
                      for i in 1:nlad]
             batch = sbm_gpu_batch(remds; precision=prec)
             t = @elapsed res[prec] = simulate!(batch; nsteps=nprod, nequil=5_000, save_positions=50)
@@ -253,8 +253,8 @@ end
     @testset "campaign entry point" begin
         lad = temperature_ladder(130.0, 152.0, 4)
         campaign(seed) = [
-            SBMReplicaExchange(TOP, XNAT, lad; title="none", seed),
-            SBMReplicaExchange(TOP, XNAT, lad; title="urea2", seed=seed + 1,
+            SBMReplicaExchange(SBM, XNAT, lad; title="none", seed),
+            SBMReplicaExchange(SBM, XNAT, lad; title="urea2", seed=seed + 1,
                 cosolvent=SBMCosolvent("urea" => 2.0)),
         ]
         run(remds; kargs...) = simulate!(remds; gpu=true, verbose=false,
@@ -278,13 +278,13 @@ end
         for r in remds, s in r.replicas
             @test s.energy ≈ total_energy(s)
             isnothing(s.cosolvent) || @test s.cosolvent.nbb ≈
-                SBMSimulation(TOP, s.x; cosolvent=s.cosolvent.spec).cosolvent.nbb
+                SBMSimulation(SBM, s.x; cosolvent=s.cosolvent.spec).cosolvent.nbb
         end
 
         # the frames written are the frames returned
         mktempdir() do dir
             b = run(campaign(3); trajectory_file=joinpath(dir, "scan.dcd"))
-            back = Simulation(TOP, joinpath(dir, "scan_urea2_3.dcd"))
+            back = Simulation(SBM, joinpath(dir, "scan_urea2_3.dcd"))
             @test (title(back), temperature(back)) == ("urea2", lad[3])
             @test radius_of_gyration(back) ≈ radius_of_gyration(b[2][3])
         end

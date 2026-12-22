@@ -21,7 +21,7 @@
 _strip_comment(line) = strip(first(split(line, ';')))
 
 #
-# Split a GROMACS .top (or .itp) file into its sections. Returns an ordered
+# Split a GROMACS .sbm (or .itp) file into its sections. Returns an ordered
 # dictionary of section name => vector of data lines (comments removed).
 #
 function _top_sections(filename::AbstractString)
@@ -74,7 +74,7 @@ entry providing the `c12` coefficient of the non-native repulsion.
 ## Example
 
 ```julia-repl
-julia> top = read_smog_topology("protein.top")
+julia> sbm = read_smog_topology("protein.top")
 ```
 
 """
@@ -193,9 +193,9 @@ function _nrexcl(sections)
 end
 
 """
-    write_smog_topology(filename::AbstractString, top::StructureBasedModel)
+    write_smog_topology(filename::AbstractString, sbm::StructureBasedModel)
 
-Writes `top` to `filename` in the SMOG/GROMACS topology format, such that the
+Writes `sbm` to `filename` in the SMOG/GROMACS topology format, such that the
 model can be simulated with GROMACS (with the SMOG `table.xvg` tabulated
 potentials). Returns `filename`.
 
@@ -203,10 +203,10 @@ Only models with the 12-10 contact potential can be written: the format has no
 record of the exponent, so a 12-6 model would be read as a different one.
 
 """
-function write_smog_topology(filename::AbstractString, top::StructureBasedModel)
-    top.contact_exponent == 10 || throw(ArgumentError("""\n
+function write_smog_topology(filename::AbstractString, sbm::StructureBasedModel)
+    sbm.contact_exponent == 10 || throw(ArgumentError("""\n
         The SMOG format describes 12-10 native contacts only, and this model has
-        12-$(top.contact_exponent) ones (see the `contact_form` keyword of `StructureBasedModel`).
+        12-$(sbm.contact_exponent) ones (see the `contact_form` keyword of `StructureBasedModel`).
 
     """))
     nrexcl = SMOG_CA_DEFAULTS.nrexcl
@@ -215,33 +215,33 @@ function write_smog_topology(filename::AbstractString, top::StructureBasedModel)
         println(io, "\n[ defaults ]\n;nbfunc comb-rule gen-pairs\n 1 1 no")
         println(io, "\n[ atomtypes ]\n ;name  mass     charge   ptype c10       c12")
         # with εnc in kJ/mol and σnc in Å, c12 is in kJ/mol nm^12
-        c12nc = top.εnc * (top.σnc / 10)^12
+        c12nc = sbm.εnc * (sbm.σnc / 10)^12
         @printf(io, " %-6s %6.3f %8.3f A %8.3f %18.9E\n", "CA", 1.0, 0.0, 0.0, c12nc)
         println(io, "\n[ moleculetype ]\n;name   nrexcl\n Macromolecule $nrexcl")
         println(io, "\n[ atoms ]\n;nr  type  resnr residue atom  cgnr charge  mass")
-        for i in 1:natoms(top)
+        for i in 1:natoms(sbm)
             @printf(io, " %5d  %-4s %5d  %-4s %-4s %5d %7.3f %7.3f\n",
-                i, "CA", top.resnums[i], top.resnames[i], top.names[i], i, 0.0, top.masses[i])
+                i, "CA", sbm.resnums[i], sbm.resnames[i], sbm.names[i], i, 0.0, sbm.masses[i])
         end
         println(io, "\n[ pairs ]\n; i j type and weights")
-        for c in top.contacts
+        for c in sbm.contacts
             c10, c12 = _contact_c10c12(c.ε, c.σ)
             @printf(io, " %6d %6d 1 %18.9E %18.9E\n", c.i, c.j, c10, c12)
         end
         println(io, "\n[ bonds ]\n;ai     aj      func    r0(nm)  Kb")
-        for b in top.bonds
+        for b in sbm.bonds
             @printf(io, " %6d %6d 1 %18.9E %18.9E\n", b.i, b.j, b.r0 / 10, 100 * b.k)
         end
         println(io, "\n[ exclusions ]\n;ai     aj")
-        for c in top.contacts
+        for c in sbm.contacts
             @printf(io, " %6d %6d\n", c.i, c.j)
         end
         println(io, "\n[ angles ]\n;ai  aj   ak  func  th0(deg)   Ka")
-        for a in top.angles
+        for a in sbm.angles
             @printf(io, " %6d %6d %6d 1 %18.9E %18.9E\n", a.i, a.j, a.k, rad2deg(a.θ0), a.kθ)
         end
         println(io, "\n[ dihedrals ]\n;ai  aj  ak  al  func  phi0(deg)  Kd  mult")
-        for d in top.dihedrals
+        for d in sbm.dihedrals
             ϕ0_file = d.n * (rad2deg(d.ϕ0) + 180)
             @printf(io, " %6d %6d %6d %6d 1 %18.9E %18.9E %d\n", d.i, d.j, d.k, d.l, ϕ0_file, d.kϕ, d.n)
         end
@@ -279,7 +279,7 @@ function read_gro(filename::AbstractString)
 end
 
 """
-    write_gro(filename::AbstractString, top::StructureBasedModel, positions; sides=nothing, title="SBM")
+    write_gro(filename::AbstractString, sbm::StructureBasedModel, positions; sides=nothing, title="SBM")
 
 Writes the coordinates of a structure-based model to a GROMACS `.gro` file
 (converting from Å to nm). If `sides` is `nothing`, a cubic box large enough to
@@ -287,10 +287,10 @@ contain the structure with a 2 nm margin is written. Returns `filename`.
 
 """
 function write_gro(
-    filename::AbstractString, top::StructureBasedModel, positions::AbstractVector;
+    filename::AbstractString, sbm::StructureBasedModel, positions::AbstractVector;
     sides=nothing, title="SBM",
 )
-    n = natoms(top)
+    n = natoms(sbm)
     length(positions) == n || throw(ArgumentError("Got $(length(positions)) positions for $n beads"))
     if isnothing(sides)
         lo = reduce((a, b) -> min.(a, b), positions)
@@ -303,7 +303,7 @@ function write_gro(
         for i in 1:n
             p = positions[i] / 10
             @printf(io, "%5d%-5s%5s%5d%8.3f%8.3f%8.3f\n",
-                top.resnums[i], top.resnames[i], top.names[i], i, p[1], p[2], p[3])
+                sbm.resnums[i], sbm.resnames[i], sbm.names[i], i, p[1], p[2], p[3])
         end
         s = sides / 10
         @printf(io, "%10.5f%10.5f%10.5f\n", s[1], s[2], s[3])
@@ -327,22 +327,22 @@ end
     @test c12 ≈ 0.464583774e-2 rtol = 1e-6
 
     # a minimal four-bead topology, written and read back
-    top = StructureBasedModel(
+    sbm = StructureBasedModel(
         [SVector(0.0, 0.0, 0.0), SVector(3.8, 0.0, 0.0), SVector(3.8, 3.8, 0.0), SVector(0.0, 3.8, 0.0)],
         ["ALA", "GLY", "LEU", "SER"],
     )
     tmp = tempname() * ".top"
-    write_smog_topology(tmp, top)
-    top2 = read_smog_topology(tmp)
-    @test natoms(top2) == natoms(top)
-    @test ncontacts(top2) == ncontacts(top)
-    @test top2.resnames == top.resnames
-    @test all(isapprox(b1.r0, b2.r0; rtol=1e-6) for (b1, b2) in zip(top.bonds, top2.bonds))
-    @test all(isapprox(b1.k, b2.k; rtol=1e-6) for (b1, b2) in zip(top.bonds, top2.bonds))
-    @test all(isapprox(a1.θ0, a2.θ0; rtol=1e-6) for (a1, a2) in zip(top.angles, top2.angles))
-    @test all(isapprox(mod2pi(d1.ϕ0), mod2pi(d2.ϕ0); rtol=1e-5) for (d1, d2) in zip(top.dihedrals, top2.dihedrals))
-    @test all(isapprox(c1.σ, c2.σ; rtol=1e-6) for (c1, c2) in zip(top.contacts, top2.contacts))
-    @test top2.σnc ≈ top.σnc rtol = 1e-6
+    write_smog_topology(tmp, sbm)
+    sbm2 = read_smog_topology(tmp)
+    @test natoms(sbm2) == natoms(sbm)
+    @test ncontacts(sbm2) == ncontacts(sbm)
+    @test sbm2.resnames == sbm.resnames
+    @test all(isapprox(b1.r0, b2.r0; rtol=1e-6) for (b1, b2) in zip(sbm.bonds, sbm2.bonds))
+    @test all(isapprox(b1.k, b2.k; rtol=1e-6) for (b1, b2) in zip(sbm.bonds, sbm2.bonds))
+    @test all(isapprox(a1.θ0, a2.θ0; rtol=1e-6) for (a1, a2) in zip(sbm.angles, sbm2.angles))
+    @test all(isapprox(mod2pi(d1.ϕ0), mod2pi(d2.ϕ0); rtol=1e-5) for (d1, d2) in zip(sbm.dihedrals, sbm2.dihedrals))
+    @test all(isapprox(c1.σ, c2.σ; rtol=1e-6) for (c1, c2) in zip(sbm.contacts, sbm2.contacts))
+    @test sbm2.σnc ≈ sbm.σnc rtol = 1e-6
     rm(tmp; force=true)
 
     # the four-bead chain has no native contacts, so the round trip above never
@@ -371,7 +371,7 @@ end
     # .gro round-trip
     p = [SVector(0.0, 0.0, 0.0), SVector(3.8, 0.0, 0.0), SVector(3.8, 3.8, 0.0), SVector(0.0, 3.8, 0.0)]
     tmpgro = tempname() * ".gro"
-    write_gro(tmpgro, top, p)
+    write_gro(tmpgro, sbm, p)
     p2, sides = read_gro(tmpgro)
     @test all(isapprox(a, b; atol=1e-2) for (a, b) in zip(p, p2))
     # the default box is the bounding box of the structure plus a 2 nm margin;

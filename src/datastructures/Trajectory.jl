@@ -1,15 +1,16 @@
 """
     Trajectory{T}
 
-Structure that contains the data stream of one or more trajectory sources. If more than one
-source is provided, they are considered sequential parts of the same trajectory, and
-the frames are indexed continuously across them.
+The frames of a [`Simulation`](@ref), read from one or more sources. Several sources are
+consecutive parts of the same trajectory, and their frames are indexed continuously.
 
-The type parameter is the source: `Chemfiles.Trajectory` for trajectory files
-on disk, [`PlainCoordinates`](@ref) for frames held in memory. A source is used
-through six internal functions -- `_nframes`, `_nparticles`, `_frame`,
-`_read_step!`, `_path` and `_close` -- and everything below is written against
-those, so a new kind of source needs nothing else.
+`T` is the type of the source: `Chemfiles.Trajectory` for trajectory files, and
+[`PlainCoordinates`](@ref) for frames held in memory. It says where the frames are read
+from, and not what they are of: that is the kind of the simulation, which is a parameter
+of the [`Simulation`](@ref).
+
+A new type of source must implement six internal functions: `_nframes`, `_nparticles`,
+`_frame`, `_read_step!`, `_path` and `_close`.
 
 All methods dispatching on `Trajectory` are considered internal.
 

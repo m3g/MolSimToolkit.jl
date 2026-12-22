@@ -1,7 +1,7 @@
 #
 # What the samplers of a structure-based model have in common: Monte Carlo
 # (`SBMSimulation`) and Langevin dynamics (`SBMDynamics`). Both carry a model
-# (`top`, `index`, `cutoff`, `cosolvent`), a configuration `x` with its running
+# (`sbm`, `index`, `cutoff`, `cosolvent`), a configuration `x` with its running
 # `energy`, a `title`, and a `temperature` with the corresponding `β`, and both
 # advance through `step!(sampler, n)`. That is all replica exchange,
 # checkpointing and the recording of a run need of them.
@@ -28,9 +28,9 @@ Supertype of the samplers of a structure-based model: [`SBMSimulation`](@ref)
 abstract type SBMSampler end
 
 # The checks and the copy of the initial configuration that every sampler does
-function _initial_configuration(top::StructureBasedModel, x0::AbstractVector)
-    length(x0) == natoms(top) || throw(ArgumentError("""\n
-        Got $(length(x0)) initial positions for a topology with $(natoms(top)) beads.
+function _initial_configuration(sbm::StructureBasedModel, x0::AbstractVector)
+    length(x0) == natoms(sbm) || throw(ArgumentError("""\n
+        Got $(length(x0)) initial positions for a model with $(natoms(sbm)) beads.
 
     """))
     return [SVector{3,Float64}(xi) for xi in x0]
@@ -64,7 +64,7 @@ therefore what the running energy is checked against.
 
 """
 total_energy(sampler::SBMSampler) =
-    energy(sampler.top, sampler.x; cutoff=sampler.cutoff, index=sampler.index) +
+    energy(sampler.sbm, sampler.x; cutoff=sampler.cutoff, index=sampler.index) +
     _cosolvent_energy(sampler.cosolvent, sampler.x)
 
 # How a title is shown, wherever one is: quoted, or not at all

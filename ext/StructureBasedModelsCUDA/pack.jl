@@ -67,12 +67,12 @@ struct SBMPhys{T}
     hascos::Bool
 end
 
-function SBMPhys{T}(top::SBM.StructureBasedModel, cutoff::Real, p::NTuple{3}, maxcs::Integer,
+function SBMPhys{T}(sbm::SBM.StructureBasedModel, cutoff::Real, p::NTuple{3}, maxcs::Integer,
                     acc::Union{Nothing,SBM.SBMAccessibility}, hascos::Bool) where {T}
-    m = top.contact_exponent
+    m = sbm.contact_exponent
     pa = acc === nothing ? SBM.SBMAccessibilityParameters() : acc.params
     return SBMPhys{T}(
-        T(top.εnc), T(top.σnc^2), isinf(cutoff) ? T(Inf) : T(cutoff^2),
+        T(sbm.εnc), T(sbm.σnc^2), isinf(cutoff) ? T(Inf) : T(cutoff^2),
         Int32(m), T(m / (12 - m)), T(12 / (12 - m)),
         T(pa.r0_bb^2),
         Int32(pa.min_sequence_distance), Int32(pa.min_sequence_distance_sc),
@@ -85,11 +85,11 @@ end
 # which case the accessibility blocks are filled with zeros but still present,
 # so that the kernels need no separate code path for a run without cosolvent.
 #
-function pack_topology(::Type{T}, top::SBM.StructureBasedModel, index::SBM.SBMIndex,
+function pack_topology(::Type{T}, sbm::SBM.StructureBasedModel, index::SBM.SBMIndex,
                        acc::Union{Nothing,SBM.SBMAccessibility}) where {T}
-    nb = SBM.natoms(top)
-    nbonds = length(top.bonds); nangles = length(top.angles)
-    ndih = length(top.dihedrals); ncont = length(top.contacts)
+    nb = SBM.natoms(sbm)
+    nbonds = length(sbm.bonds); nangles = length(sbm.angles)
+    ndih = length(sbm.dihedrals); ncont = length(sbm.contacts)
     maxb = maximum(length, index.bonds; init=0)
     maxa = maximum(length, index.angles; init=0)
     maxd = maximum(length, index.dihedrals; init=0)
@@ -109,32 +109,32 @@ function pack_topology(::Type{T}, top::SBM.StructureBasedModel, index::SBM.SBMIn
         return o
     end
 
-    obi = push_block!(I, Int32[b.i for b in top.bonds])
-    obj = push_block!(I, Int32[b.j for b in top.bonds])
-    oai = push_block!(I, Int32[a.i for a in top.angles])
-    oaj = push_block!(I, Int32[a.j for a in top.angles])
-    oak = push_block!(I, Int32[a.k for a in top.angles])
-    odi = push_block!(I, Int32[d.i for d in top.dihedrals])
-    odj = push_block!(I, Int32[d.j for d in top.dihedrals])
-    odk = push_block!(I, Int32[d.k for d in top.dihedrals])
-    odl = push_block!(I, Int32[d.l for d in top.dihedrals])
-    odn = push_block!(I, Int32[d.n for d in top.dihedrals])
-    oci = push_block!(I, Int32[c.i for c in top.contacts])
-    ocj = push_block!(I, Int32[c.j for c in top.contacts])
+    obi = push_block!(I, Int32[b.i for b in sbm.bonds])
+    obj = push_block!(I, Int32[b.j for b in sbm.bonds])
+    oai = push_block!(I, Int32[a.i for a in sbm.angles])
+    oaj = push_block!(I, Int32[a.j for a in sbm.angles])
+    oak = push_block!(I, Int32[a.k for a in sbm.angles])
+    odi = push_block!(I, Int32[d.i for d in sbm.dihedrals])
+    odj = push_block!(I, Int32[d.j for d in sbm.dihedrals])
+    odk = push_block!(I, Int32[d.k for d in sbm.dihedrals])
+    odl = push_block!(I, Int32[d.l for d in sbm.dihedrals])
+    odn = push_block!(I, Int32[d.n for d in sbm.dihedrals])
+    oci = push_block!(I, Int32[c.i for c in sbm.contacts])
+    ocj = push_block!(I, Int32[c.j for c in sbm.contacts])
     oblist = push_lists!(I, index.bonds, max(maxb, 1))
     oalist = push_lists!(I, index.angles, max(maxa, 1))
     odlist = push_lists!(I, index.dihedrals, max(maxd, 1))
     oclist = push_lists!(I, index.contacts, max(maxc, 1))
     oisgly = push_block!(I, Int32[acc === nothing ? 0 : (acc.isgly[i] ? 1 : 0) for i in 1:nb])
 
-    obr0 = push_block!(F, T[b.r0 for b in top.bonds])
-    obk = push_block!(F, T[b.k for b in top.bonds])
-    oat0 = push_block!(F, T[a.θ0 for a in top.angles])
-    oakk = push_block!(F, T[a.kθ for a in top.angles])
-    odphi = push_block!(F, T[d.ϕ0 for d in top.dihedrals])
-    odkk = push_block!(F, T[d.kϕ for d in top.dihedrals])
-    ocsig2 = push_block!(F, T[c.σ^2 for c in top.contacts])
-    oceps = push_block!(F, T[c.ε for c in top.contacts])
+    obr0 = push_block!(F, T[b.r0 for b in sbm.bonds])
+    obk = push_block!(F, T[b.k for b in sbm.bonds])
+    oat0 = push_block!(F, T[a.θ0 for a in sbm.angles])
+    oakk = push_block!(F, T[a.kθ for a in sbm.angles])
+    odphi = push_block!(F, T[d.ϕ0 for d in sbm.dihedrals])
+    odkk = push_block!(F, T[d.kϕ for d in sbm.dihedrals])
+    ocsig2 = push_block!(F, T[c.σ^2 for c in sbm.contacts])
+    oceps = push_block!(F, T[c.ε for c in sbm.contacts])
     # per-bead accessibility parameters: the residue-type-resolved model is
     # carried as data, so the kernels have one code path for both models
     oAbb = push_block!(F, T[acc === nothing ? 1 : acc.Abb[i] for i in 1:nb])

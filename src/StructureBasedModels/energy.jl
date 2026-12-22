@@ -54,16 +54,16 @@ end
 _repulsion_energy(εnc, σnc, r2) = εnc * ((σnc^2 / r2)^6)
 
 """
-    energy_components(top::StructureBasedModel, x::AbstractVector; cutoff=Inf, index=SBMIndex(top))
+    energy_components(sbm::StructureBasedModel, x::AbstractVector; cutoff=Inf, index=SBMIndex(sbm))
 
 Computes the energy of the configuration `x` (a vector of 3D positions, in Å)
-of the structure-based model `top`, returning a named tuple with the
+of the structure-based model `sbm`, returning a named tuple with the
 contributions of each term and the total, in kJ/mol:
 
 `(; bonds, angles, dihedrals, contacts, repulsion, total)`
 
 The `repulsion` term (the non-native excluded volume) is computed for every pair
-of beads that is not in the exclusion list of the topology. With `cutoff=Inf`
+of beads that is not in the exclusion list of the model. With `cutoff=Inf`
 (the default) all pairs are considered, which for the small systems typical of
 structure-based models is faster than building cell lists; set a finite `cutoff`
 (in Å) to use cell lists instead.
@@ -73,40 +73,40 @@ structure-based models is faster than building cell lists; set a finite `cutoff`
 ```julia-repl
 julia> atoms = read_pdb("native.pdb", "protein");
 
-julia> top = StructureBasedModel(atoms);
+julia> sbm = StructureBasedModel(atoms);
 
 julia> x = [SVector{3,Float64}(position(at)) for at in atoms if PDBTools.name(at) == "CA"];
 
-julia> energy_components(top, x)
+julia> energy_components(sbm, x)
 ```
 
 """
 function energy_components(
-    top::StructureBasedModel, x::AbstractVector;
-    cutoff::Real=Inf, index::SBMIndex=SBMIndex(top),
+    sbm::StructureBasedModel, x::AbstractVector;
+    cutoff::Real=Inf, index::SBMIndex=SBMIndex(sbm),
 )
-    length(x) == natoms(top) || throw(ArgumentError("""\n
-        Got $(length(x)) positions for a topology with $(natoms(top)) beads.
+    length(x) == natoms(sbm) || throw(ArgumentError("""\n
+        Got $(length(x)) positions for a model with $(natoms(sbm)) beads.
 
     """))
     ebonds = 0.0
-    for b in top.bonds
+    for b in sbm.bonds
         ebonds += _bond_energy(b, norm(x[b.j] - x[b.i]))
     end
     eangles = 0.0
-    for a in top.angles
+    for a in sbm.angles
         eangles += _angle_energy(a, _angle(x[a.i], x[a.j], x[a.k]))
     end
     edihedrals = 0.0
-    for d in top.dihedrals
+    for d in sbm.dihedrals
         edihedrals += _dihedral_energy(d, _dihedral(x[d.i], x[d.j], x[d.k], x[d.l]))
     end
     econtacts = 0.0
-    for c in top.contacts
+    for c in sbm.contacts
         dx = x[c.j] - x[c.i]
-        econtacts += _contact_energy(c, dot(dx, dx), top.contact_exponent)
+        econtacts += _contact_energy(c, dot(dx, dx), sbm.contact_exponent)
     end
-    erep = _repulsion(top, x, index, cutoff)
+    erep = _repulsion(sbm, x, index, cutoff)
     return (
         bonds=ebonds, angles=eangles, dihedrals=edihedrals,
         contacts=econtacts, repulsion=erep,
@@ -115,17 +115,17 @@ function energy_components(
 end
 
 """
-    energy(top::StructureBasedModel, x::AbstractVector; cutoff=Inf, index=SBMIndex(top))
+    energy(sbm::StructureBasedModel, x::AbstractVector; cutoff=Inf, index=SBMIndex(sbm))
 
 Total energy, in kJ/mol, of the configuration `x` of the structure-based model
-`top`. See [`energy_components`](@ref) for the individual contributions.
+`sbm`. See [`energy_components`](@ref) for the individual contributions.
 
 """
-energy(top::StructureBasedModel, x::AbstractVector; kargs...) = energy_components(top, x; kargs...).total
+energy(sbm::StructureBasedModel, x::AbstractVector; kargs...) = energy_components(sbm, x; kargs...).total
 
 # Non-native repulsion over all non-excluded pairs
-function _repulsion(top::StructureBasedModel, x::AbstractVector, index::SBMIndex, cutoff::Real)
-    n = natoms(top)
+function _repulsion(sbm::StructureBasedModel, x::AbstractVector, index::SBMIndex, cutoff::Real)
+    n = natoms(sbm)
     e = 0.0
     if isinf(cutoff)
         for i in 1:n-1
@@ -133,7 +133,7 @@ function _repulsion(top::StructureBasedModel, x::AbstractVector, index::SBMIndex
             for j in i+1:n
                 insorted(Int32(j), exc) && continue
                 dx = x[i] - x[j]
-                e += _repulsion_energy(top.εnc, top.σnc, dot(dx, dx))
+                e += _repulsion_energy(sbm.εnc, sbm.σnc, dot(dx, dx))
             end
         end
     else
@@ -144,7 +144,7 @@ function _repulsion(top::StructureBasedModel, x::AbstractVector, index::SBMIndex
             function (pair, e)
                 i, j = minmax(pair.i, pair.j)
                 isexcluded(index, i, j) && return e
-                return e + _repulsion_energy(top.εnc, top.σnc, pair.d2)
+                return e + _repulsion_energy(sbm.εnc, sbm.σnc, pair.d2)
             end,
             sys,
         )
@@ -153,39 +153,27 @@ function _repulsion(top::StructureBasedModel, x::AbstractVector, index::SBMIndex
 end
 
 """
-    fraction_of_native_contacts(top::StructureBasedModel, x::AbstractVector; γ=1.2)
+    fraction_of_native_contacts(sbm::StructureBasedModel, x::AbstractVector; γ=1.2)
 
-Fraction `Q` of the native contacts of `top` that are formed in the
+Fraction `Q` of the native contacts of `sbm` that are formed in the
 configuration `x`: a contact is formed if the distance between its beads is
 smaller than `γ` times the distance of its minimum.
 
 """
-function fraction_of_native_contacts(top::StructureBasedModel, x::AbstractVector; γ::Real=1.2)
-    ncontacts(top) == 0 && return 0.0
+function fraction_of_native_contacts(sbm::StructureBasedModel, x::AbstractVector; γ::Real=1.2)
+    ncontacts(sbm) == 0 && return 0.0
     nformed = 0
-    for c in top.contacts
+    for c in sbm.contacts
         dx = x[c.j] - x[c.i]
         dot(dx, dx) < (γ * c.σ)^2 && (nformed += 1)
     end
-    return nformed / ncontacts(top)
-end
-
-"""
-    radius_of_gyration(x::AbstractVector)
-
-Radius of gyration, in Å, of a set of positions of equal mass.
-
-"""
-function radius_of_gyration(x::AbstractVector)
-    isempty(x) && throw(ArgumentError("Empty set of positions."))
-    c = sum(x) / length(x)
-    return sqrt(sum(p -> dot(p - c, p - c), x) / length(x))
+    return nformed / ncontacts(sbm)
 end
 
 @testitem "SBM energy" begin
     using MolSimToolkit
     using MolSimToolkit.StructureBasedModels: SBMIndex, energy, energy_components,
-        fraction_of_native_contacts, radius_of_gyration, _angle, _dihedral,
+        fraction_of_native_contacts, _angle, _dihedral,
         natoms
     using PDBTools
     using LazyArtifacts
@@ -212,27 +200,22 @@ end
     end
 
     ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
-    top = StructureBasedModel(ats)
+    sbm = StructureBasedModel(ats)
     x = [SVector{3,Float64}(position(at)) for at in ats if name(at) == "CA"]
 
     # In the native structure every bonded term is at its minimum and every
     # contact is at the bottom of its well: E = -ε*ncontacts + repulsion
-    e = energy_components(top, x)
+    e = energy_components(sbm, x)
     @test e.bonds < 1e-18
     @test e.angles < 1e-18
     @test e.dihedrals < 1e-18
-    @test e.contacts ≈ -1.0 * length(top.contacts)
+    @test e.contacts ≈ -1.0 * length(sbm.contacts)
     @test e.repulsion >= 0
     @test e.total ≈ e.bonds + e.angles + e.dihedrals + e.contacts + e.repulsion
-    @test energy(top, x) ≈ e.total
-    @test fraction_of_native_contacts(top, x) == 1.0
+    @test energy(sbm, x) ≈ e.total
+    @test fraction_of_native_contacts(sbm, x) == 1.0
 
     # The cell-list and the naive evaluations of the repulsion agree
-    e_cut = energy_components(top, x; cutoff=30.0)
+    e_cut = energy_components(sbm, x; cutoff=30.0)
     @test e_cut.repulsion ≈ e.repulsion rtol = 1e-6
-
-    # radius of gyration of a cube of side 2 centered at the origin
-    corners = [SVector(x, y, z) for x in (-1.0, 1.0), y in (-1.0, 1.0), z in (-1.0, 1.0)]
-    @test radius_of_gyration(vec(corners)) ≈ sqrt(3.0)
-    @test radius_of_gyration(x) > 0
 end

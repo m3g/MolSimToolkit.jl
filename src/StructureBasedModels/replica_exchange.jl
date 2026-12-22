@@ -9,7 +9,7 @@
 # Internal. Geometric ladder of `nreplicas` temperatures between `tmin` and
 # `tmax`, the usual choice for replica exchange, for which the acceptance of
 # the exchanges is approximately uniform along the ladder. Reached through
-# `SBMReplicaExchange(model, x0, tmin, tmax, nreplicas)`, which is where a user
+# `SBMReplicaExchange(sbm, x0, tmin, tmax, nreplicas)`, which is where a user
 # meets it; a custom ladder goes in as a vector instead.
 #
 function temperature_ladder(tmin::Real, tmax::Real, nreplicas::Integer)
@@ -20,9 +20,9 @@ function temperature_ladder(tmin::Real, tmax::Real, nreplicas::Integer)
 end
 
 """
-    SBMReplicaExchange(top::StructureBasedModel, x0::AbstractVector, temperatures; kargs...)
+    SBMReplicaExchange(sbm::StructureBasedModel, x0::AbstractVector, temperatures; kargs...)
 
-A replica-exchange Monte-Carlo simulation of the structure-based model `top`,
+A replica-exchange Monte-Carlo simulation of the structure-based model `sbm`,
 with one replica at each of the `temperatures`, all starting from the
 configuration `x0`. Run it with [`simulate!`](@ref).
 
@@ -53,11 +53,11 @@ configuration `x0`. Run it with [`simulate!`](@ref).
 ```julia-repl
 julia> atoms = read_pdb("native.pdb", "protein");
 
-julia> top = StructureBasedModel(atoms);
+julia> sbm = StructureBasedModel(atoms);
 
 julia> x = [SVector{3,Float64}(position(at)) for at in atoms if PDBTools.name(at) == "CA"];
 
-julia> remd = SBMReplicaExchange(top, x, 100, 250, 8)
+julia> remd = SBMReplicaExchange(sbm, x, 100, 250, 8)
 
 julia> trajectories = simulate!(remd; nsteps=10^4, nequil=10^3)
 ```
@@ -84,12 +84,12 @@ struct SBMReplicaExchange{S,R<:Random.AbstractRNG}
 end
 
 function SBMReplicaExchange(
-    top::StructureBasedModel, x0::AbstractVector, temperatures::AbstractVector{<:Real};
+    sbm::StructureBasedModel, x0::AbstractVector, temperatures::AbstractVector{<:Real};
     title::AbstractString="",
     nexchange::Integer=10,
     parallel::Bool=true,
     seed=nothing,
-    index::SBMIndex=SBMIndex(top),
+    index::SBMIndex=SBMIndex(sbm),
     sampler=SBMSimulation,
     kargs...
 )
@@ -102,7 +102,7 @@ function SBMReplicaExchange(
     # ladders with consecutive seeds would otherwise share most of their streams
     rng = isnothing(seed) ? Random.Xoshiro() : Random.Xoshiro(seed)
     replicas = [
-        sampler(top, x0; title, temperature=T, seed=rand(rng, UInt64), index, kargs...)
+        sampler(sbm, x0; title, temperature=T, seed=rand(rng, UInt64), index, kargs...)
         for T in temperatures
     ]
     return SBMReplicaExchange(
@@ -113,7 +113,7 @@ function SBMReplicaExchange(
 end
 
 """
-    SBMReplicaExchange(top::StructureBasedModel, x0, tmin::Real, tmax::Real, nreplicas::Integer; kargs...)
+    SBMReplicaExchange(sbm::StructureBasedModel, x0, tmin::Real, tmax::Real, nreplicas::Integer; kargs...)
 
 Builds the ladder from its ends: `nreplicas` temperatures spaced geometrically
 between `tmin` and `tmax`, which is the usual choice for replica exchange
@@ -127,7 +127,7 @@ transition, for instance, or one produced by an adaptive scheme.
 ## Example
 
 ```julia-repl
-julia> remd = SBMReplicaExchange(model, x, 100, 250, 8);
+julia> remd = SBMReplicaExchange(sbm, x, 100, 250, 8);
 
 julia> remd.temperatures
 8-element Vector{Float64}:
@@ -138,10 +138,10 @@ julia> remd.temperatures
 
 """
 function SBMReplicaExchange(
-    top::StructureBasedModel, x0::AbstractVector,
+    sbm::StructureBasedModel, x0::AbstractVector,
     tmin::Real, tmax::Real, nreplicas::Integer; kargs...
 )
-    return SBMReplicaExchange(top, x0, temperature_ladder(tmin, tmax, nreplicas); kargs...)
+    return SBMReplicaExchange(sbm, x0, temperature_ladder(tmin, tmax, nreplicas); kargs...)
 end
 
 nreplicas(remd::SBMReplicaExchange) = length(remd.replicas)
@@ -163,7 +163,7 @@ end
 function Base.show(io::IO, ::MIME"text/plain", remd::SBMReplicaExchange)
     r = exchange_ratio(remd)
     print(io, chomp("""
-    SBMReplicaExchange$(_title_label(remd.title)) with $(nreplicas(remd)) replicas of $(natoms(first(remd.replicas).top)) beads.
+    SBMReplicaExchange$(_title_label(remd.title)) with $(nreplicas(remd)) replicas of $(natoms(first(remd.replicas).sbm)) beads.
         temperatures: $(round.(remd.temperatures; digits=2))
         steps between exchange attempts: $(remd.nexchange)
         exchange attempts: $(sum(remd.nattempts))
@@ -464,21 +464,21 @@ end
     @test_throws ArgumentError temperature_ladder(200, 100, 5)
 
     ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
-    top = StructureBasedModel(ats)
+    sbm = StructureBasedModel(ats)
     x0 = [SVector{3,Float64}(position(at)) for at in ats if name(at) == "CA"]
 
     # a narrow ladder, so that the energy distributions overlap and the
     # exchanges are accepted often enough for a short test
     temperatures = temperature_ladder(140, 170, 4)
-    remd = SBMReplicaExchange(top, x0, temperatures; nexchange=5, parallel=false, seed=11)
+    remd = SBMReplicaExchange(sbm, x0, temperatures; nexchange=5, parallel=false, seed=11)
     @test nreplicas(remd) == 4
     @test all(r.temperature == T for (r, T) in zip(remd.replicas, temperatures))
     @test occursin("SBMReplicaExchange with 4 replicas", repr(MIME"text/plain"(), remd))
-    @test_throws ArgumentError SBMReplicaExchange(top, x0, [200.0, 100.0])
-    @test_throws ArgumentError SBMReplicaExchange(top, x0, [100.0])
-    @test_throws ArgumentError SBMReplicaExchange(top, x0, [100.0, 100.0])
+    @test_throws ArgumentError SBMReplicaExchange(sbm, x0, [200.0, 100.0])
+    @test_throws ArgumentError SBMReplicaExchange(sbm, x0, [100.0])
+    @test_throws ArgumentError SBMReplicaExchange(sbm, x0, [100.0, 100.0])
 
-    @test_throws ArgumentError SBMReplicaExchange(top, x0, temperatures; nexchange=0)
+    @test_throws ArgumentError SBMReplicaExchange(sbm, x0, temperatures; nexchange=0)
 
     trajectories = simulate!(remd; nsteps=1000, nequil=200, save_positions=50)
     @test length(trajectories) == 4
@@ -550,23 +550,23 @@ end
     @test all(≈(1), sum(o; dims=2))
 
     # a fresh ladder has walker k at rung k and no history
-    fresh = SBMReplicaExchange(top, x0, temperatures; parallel=false, seed=3)
+    fresh = SBMReplicaExchange(sbm, x0, temperatures; parallel=false, seed=3)
     @test fresh.walker == 1:length(temperatures)
     @test isempty(fresh.exchange_history)
     @test size(exchange_matrix(fresh)) == (0, length(temperatures))
 
     # the ladder can be given as its ends and its size instead of as a vector
-    ends = SBMReplicaExchange(top, x0, first(temperatures), last(temperatures),
+    ends = SBMReplicaExchange(sbm, x0, first(temperatures), last(temperatures),
         length(temperatures); parallel=false, seed=3)
     @test ends.temperatures ≈ temperatures
     # every replica, of this ladder and of one with the next seed, has a random
     # number stream of its own
-    next = SBMReplicaExchange(top, x0, temperatures; parallel=false, seed=4)
+    next = SBMReplicaExchange(sbm, x0, temperatures; parallel=false, seed=4)
     @test allunique([copy(r.rng) for remd in (fresh, next) for r in remd.replicas])
 
     # samples are taken at the step they are labelled with, also when that is
     # not a multiple of the exchange interval
-    odd = SBMReplicaExchange(top, x0, temperatures; nexchange=10, parallel=false, seed=5)
+    odd = SBMReplicaExchange(sbm, x0, temperatures; nexchange=10, parallel=false, seed=5)
     sampled = first(simulate!(odd; nsteps=24, save_positions=4))
     @test sbm_trajectory(sampled).step == 4:4:24
     @test allunique([collect(positions(frame)) for frame in sampled])
@@ -583,11 +583,11 @@ end
     using StaticArrays: SVector
 
     ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
-    top = StructureBasedModel(ats)
+    sbm = StructureBasedModel(ats)
     x0 = [SVector{3,Float64}(position(at)) for at in ats if name(at) == "CA"]
 
     # A title is optional, and its absence is what it was before it existed.
-    plain = SBMSimulation(top, x0; temperature=140.0, seed=1)
+    plain = SBMSimulation(sbm, x0; temperature=140.0, seed=1)
     @test plain.title == ""
     @test title(simulate!(plain; nsteps=100, save_positions=50)) == ""
     @test occursin("SBMTrajectory with",
@@ -595,20 +595,20 @@ end
 
     # Given one, it reaches the trajectory: that is the whole point of it, since
     # the trajectory is all the caller still holds when it comes time to write.
-    sim = SBMSimulation(top, x0; title="urea4", temperature=140.0, seed=1)
+    sim = SBMSimulation(sbm, x0; title="urea4", temperature=140.0, seed=1)
     traj = simulate!(sim; nsteps=100, save_positions=50)
     @test title(traj) == "urea4"
     @test occursin("SBMTrajectory \"urea4\"", repr(MIME"text/plain"(), sbm_trajectory(traj)))
     @test occursin("SBM run \"urea4\"", repr(MIME"text/plain"(), traj))
 
-    dyn = SBMDynamics(top, x0; title="tmao2", temperature=140.0, seed=1)
+    dyn = SBMDynamics(sbm, x0; title="tmao2", temperature=140.0, seed=1)
     @test title(simulate!(dyn; nsteps=100, save_positions=50)) == "tmao2"
     @test occursin("SBMDynamics \"tmao2\"", repr(MIME"text/plain"(), dyn))
 
     # In a ladder it must reach every replica and every one of its trajectories,
     # the rungs being told apart by temperature and the ladders by title.
     ramp = range(140.0, 170.0, 4)
-    remd = SBMReplicaExchange(top, x0, ramp; title="urea4", nexchange=5, parallel=false, seed=1)
+    remd = SBMReplicaExchange(sbm, x0, ramp; title="urea4", nexchange=5, parallel=false, seed=1)
     @test remd.title == "urea4"
     @test all(r.title == "urea4" for r in remd.replicas)
     @test occursin("SBMReplicaExchange \"urea4\"", repr(MIME"text/plain"(), remd))
@@ -617,15 +617,15 @@ end
     @test [temperature(t) for t in trajs] == collect(ramp)
 
     # and it must survive the constructor that builds the ladder from its ends
-    ends = SBMReplicaExchange(top, x0, 140, 170, 4; title="none", parallel=false, seed=1)
+    ends = SBMReplicaExchange(sbm, x0, 140, 170, 4; title="none", parallel=false, seed=1)
     @test ends.title == "none"
     @test all(r.title == "none" for r in ends.replicas)
 
     # A campaign is what the title is for: the trajectories say which condition
     # they came from without a parallel array of labels kept alongside them.
     scan = [
-        SBMReplicaExchange(top, x0, ramp; title="none", parallel=false, seed=1),
-        SBMReplicaExchange(top, x0, ramp; title="urea4", parallel=false, seed=2,
+        SBMReplicaExchange(sbm, x0, ramp; title="none", parallel=false, seed=1),
+        SBMReplicaExchange(sbm, x0, ramp; title="urea4", parallel=false, seed=2,
             cosolvent=SBMCosolvent("urea" => 4.0)),
     ]
     out = simulate!(scan; nsteps=100, save_positions=50)

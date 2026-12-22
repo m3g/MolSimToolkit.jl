@@ -60,7 +60,7 @@ function _write_metadata(
         "title" => run.title,
         "temperature" => run.temperature,
         "cutoff" => run.cutoff,
-        "nbeads" => natoms(run.top),
+        "nbeads" => natoms(run.sbm),
         "step" => step,
     )
     isnothing(cosolvent) || (metadata["cosolvent"] = _cosolvent_dict(cosolvent))
@@ -80,14 +80,14 @@ function MolSimToolkit._save_trajectory_metadata(simulation::SBMSimulationResult
 end
 
 """
-    Simulation(top::StructureBasedModel, trajectory_file::AbstractString; kargs...)
+    Simulation(sbm::StructureBasedModel, trajectory_file::AbstractString; kargs...)
 
 Reads back a structure-based model run written to disk with
 [`save_trajectory`](@ref MolSimToolkit.save_trajectory) or by the `trajectory_file` argument of
 [`simulate!`](@ref), as a [`Simulation`](@ref) of the kind the run had, on
 which every analysis works exactly as on a run still in memory.
 
-`top` is the model the frames are of; it is not in the trajectory file, and the
+`sbm` is the model the frames are of; it is not in the trajectory file, and the
 analyses need it. The number of beads is checked against the file.
 
 The condition of the run is read from the companion file that
@@ -107,7 +107,7 @@ the other constructors of `Simulation`.
 ```julia-repl
 julia> s = simulate!(sim; nsteps=10^5, save_positions=100, trajectory_file="urea4.dcd");
 
-julia> back = Simulation(top, "urea4.dcd")
+julia> back = Simulation(sbm, "urea4.dcd")
 Simulation{SBMSimulationType}
     ⋮
     SBM run "urea4" at T = 150.0, cosolvent: urea at 4.0 M
@@ -118,7 +118,7 @@ true
 
 """
 function MolSimToolkit.Simulation(
-    top::StructureBasedModel, trajectory_file::AbstractString;
+    sbm::StructureBasedModel, trajectory_file::AbstractString;
     kind=nothing, title=nothing, temperature=nothing, cutoff=nothing, cosolvent=nothing,
     kargs...
 )
@@ -126,11 +126,11 @@ function MolSimToolkit.Simulation(
     metadata = _read_metadata(sbm_metadata_file(trajectory_file))
     source = Chemfiles.Trajectory(String(trajectory_file))
     nbeads = MolSimToolkit._nparticles(source)
-    if nbeads != natoms(top)
+    if nbeads != natoms(sbm)
         MolSimToolkit._close(source)
         throw(ArgumentError("""\n
             $trajectory_file holds $nbeads particles per frame,
-            but the model has $(natoms(top)) beads.
+            but the model has $(natoms(sbm)) beads.
 
         """))
     end
@@ -139,7 +139,7 @@ function MolSimToolkit.Simulation(
     trajectory = SBMTrajectory(
         String(something(title, get(metadata, "title", ""))),
         Float64(something(temperature, get(metadata, "temperature", NaN))),
-        top,
+        sbm,
         something(cosolvent, _cosolvent_from_dict(get(metadata, "cosolvent", nothing)), Some(nothing)),
         Float64(something(cutoff, get(metadata, "cutoff", Inf))),
         isnothing(step) || length(step) != nframes ? collect(1:nframes) : collect(Int, step),
@@ -185,7 +185,7 @@ function SBMSamples{Kind}(
 ) where {Kind<:AbstractSBMSimulationType,S<:SBMSampler}
     writer = nothing
     if !isnothing(file)
-        writer = MolSimToolkit.TrajectoryWriter(file, model_atoms(sampler.top))
+        writer = MolSimToolkit.TrajectoryWriter(file, model_atoms(sampler.sbm))
         _write_metadata(file, Kind, sampler, _cosolvent_spec(sampler.cosolvent), Int[])
     end
     return SBMSamples{Kind,S}(sampler, Int[], Vector{SVector{3,Float64}}[], file, writer)
@@ -206,9 +206,9 @@ Base.close(s::SBMSamples) = isnothing(s.writer) ? nothing : close(s.writer)
 
 # What a finished run returns
 function MolSimToolkit.Simulation(s::SBMSamples{Kind}) where {Kind}
-    (; title, temperature, top, cosolvent, cutoff) = s.sampler
+    (; title, temperature, sbm, cosolvent, cutoff) = s.sampler
     trajectory = SBMTrajectory(
-        title, temperature, top, _cosolvent_spec(cosolvent), cutoff,
+        title, temperature, sbm, _cosolvent_spec(cosolvent), cutoff,
         s.step, MolSimToolkit.PlainCoordinates(s.coordinates),
     )
     simulation = MolSimToolkit.Simulation{Kind}(trajectory)
@@ -268,18 +268,18 @@ end
 
     dir = mktempdir()
     ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
-    top = StructureBasedModel(ats)
+    sbm = StructureBasedModel(ats)
     x0 = [SVector{3,Float64}(position(at)) for at in ats if name(at) == "CA"]
 
     # a run that writes as it goes, and the same run read back from the file
-    sim = SBMSimulation(top, x0; title="urea4", temperature=150.0, seed=1,
+    sim = SBMSimulation(sbm, x0; title="urea4", temperature=150.0, seed=1,
         cosolvent=SBMCosolvent("urea" => 4.0))
     file = joinpath(dir, "urea4.dcd")
     s = simulate!(sim; nsteps=400, save_positions=100, trajectory_file=file)
     @test isfile(file)
     @test isfile(sbm_metadata_file(file))
 
-    back = Simulation(top, file)
+    back = Simulation(sbm, file)
     @test back isa Simulation{SBMSimulationType}
     @test length(back) == length(s) == 4
     @test title(back) == "urea4"
@@ -295,21 +295,21 @@ end
     # the same by saving afterwards, to a PDB this time
     pdb = joinpath(dir, "urea4.pdb")
     save_trajectory(s, pdb)
-    frompdb = Simulation(top, pdb)
+    frompdb = Simulation(sbm, pdb)
     @test length(frompdb) == 4
     @test title(frompdb) == "urea4"
     @test fraction_of_native_contacts(frompdb) ≈ fraction_of_native_contacts(s)
     # the names and residues of the model reached the PDB
     written = read_pdb(pdb)
-    @test [resname(a) for a in written[1:natoms(top)]] == [resname(a) for a in model_atoms(top)]
+    @test [resname(a) for a in written[1:natoms(sbm)]] == [resname(a) for a in model_atoms(sbm)]
 
     # a file with no metadata beside it: unknown rather than assumed, and settable
     rm(sbm_metadata_file(file))
-    bare = Simulation(top, file)
+    bare = Simulation(sbm, file)
     @test title(bare) == ""
     @test isnan(temperature(bare))
     @test sbm_trajectory(bare).step == [1, 2, 3, 4]
-    named = Simulation(top, file; title="urea4", temperature=150.0,
+    named = Simulation(sbm, file; title="urea4", temperature=150.0,
         cosolvent=SBMCosolvent("urea" => 4.0), kind=SBMReplicaExchangeType)
     @test title(named) == "urea4"
     @test named isa Simulation{SBMReplicaExchangeType}
@@ -317,44 +317,44 @@ end
 
     # a model of the wrong size is refused
     @test_throws ArgumentError Simulation(StructureBasedModel(ats[1:end-20]), file)
-    @test_throws ArgumentError Simulation(top, joinpath(dir, "absent.dcd"))
+    @test_throws ArgumentError Simulation(sbm, joinpath(dir, "absent.dcd"))
 
     # a ladder writes one file per rung, a campaign one per rung per condition
     ramp = range(140.0, 170.0, 4)
-    remd = SBMReplicaExchange(top, x0, ramp; title="none", nexchange=5, parallel=false, seed=1)
+    remd = SBMReplicaExchange(sbm, x0, ramp; title="none", nexchange=5, parallel=false, seed=1)
     stem = joinpath(dir, "ladder.dcd")
     rungs = simulate!(remd; nsteps=100, save_positions=50, trajectory_file=stem)
     @test all(isfile(joinpath(dir, "ladder_$k.dcd")) for k in 1:4)
-    r2 = Simulation(top, joinpath(dir, "ladder_2.dcd"))
+    r2 = Simulation(sbm, joinpath(dir, "ladder_2.dcd"))
     @test temperature(r2) == ramp[2]
     @test r2 isa Simulation{SBMReplicaExchangeType}
     @test fraction_of_native_contacts(r2) ≈ fraction_of_native_contacts(rungs[2])
 
     scan = [
-        SBMReplicaExchange(top, x0, ramp; title="none", nexchange=5, parallel=false, seed=1),
-        SBMReplicaExchange(top, x0, ramp; title="urea4", nexchange=5, parallel=false, seed=2,
+        SBMReplicaExchange(sbm, x0, ramp; title="none", nexchange=5, parallel=false, seed=1),
+        SBMReplicaExchange(sbm, x0, ramp; title="urea4", nexchange=5, parallel=false, seed=2,
             cosolvent=SBMCosolvent("urea" => 4.0)),
     ]
     simulate!(scan; nsteps=100, save_positions=50, trajectory_file=joinpath(dir, "scan.dcd"))
     @test isfile(joinpath(dir, "scan_none_1.dcd"))
     @test isfile(joinpath(dir, "scan_urea4_4.dcd"))
-    @test title(Simulation(top, joinpath(dir, "scan_urea4_4.dcd"))) == "urea4"
+    @test title(Simulation(sbm, joinpath(dir, "scan_urea4_4.dcd"))) == "urea4"
 
     # two ladders of the same title would write to the same files
-    twice = [SBMReplicaExchange(top, x0, ramp; title="urea4", parallel=false) for _ in 1:2]
+    twice = [SBMReplicaExchange(sbm, x0, ramp; title="urea4", parallel=false) for _ in 1:2]
     @test_throws ArgumentError simulate!(twice; nsteps=100, trajectory_file=joinpath(dir, "twice.dcd"))
     @test !any(startswith("twice"), readdir(dir))
 
     # a run that never gets to its end says what it was of, and does not inherit
     # the metadata of the run whose file it is written over
     using MolSimToolkit.StructureBasedModels: SBMSamples, _sample!
-    other = SBMSimulation(top, x0; title="tmao2", temperature=130.0, seed=1,
+    other = SBMSimulation(sbm, x0; title="tmao2", temperature=130.0, seed=1,
         cosolvent=SBMCosolvent("tmao" => 2.0))
     save_trajectory(s, file)
     samples = SBMSamples{SBMSimulationType}(other, file)
     _sample!(samples, 10, other.x)
     close(samples)
-    killed = Simulation(top, file)
+    killed = Simulation(sbm, file)
     @test (title(killed), temperature(killed)) == ("tmao2", 130.0)
     @test sbm_trajectory(killed).cosolvent.components == [("tmao" => 2.0)]
     @test sbm_trajectory(killed).cutoff == Inf
@@ -363,10 +363,10 @@ end
     # the frames of a subset keep the steps they were taken at
     part = joinpath(dir, "part.dcd")
     save_trajectory(Simulation(sbm_trajectory(s); step=2), part)
-    @test sbm_trajectory(Simulation(top, part)).step == [100, 300]
+    @test sbm_trajectory(Simulation(sbm, part)).step == [100, 300]
 
     # and nothing is written when no file is asked for
     before = length(readdir(dir))
-    simulate!(SBMSimulation(top, x0; seed=1); nsteps=100, save_positions=50)
+    simulate!(SBMSimulation(sbm, x0; seed=1); nsteps=100, save_positions=50)
     @test length(readdir(dir)) == before
 end

@@ -1,139 +1,13 @@
 #
-# Generation of the native contact map and of the topology of a Cα
-# structure-based model from a native structure.
+# Construction of a Cα structure-based model from a native structure.
 #
-
-"""
-    native_contacts(atoms::AbstractVector{<:PDBTools.Atom};
-        method=:shadow, cutoff=6.0, shadowing_radius=1.0, min_sequence_distance=4,
-    )
-
-Computes the native residue-residue contact map of a structure, returning a
-sorted vector of `(i,j)` tuples of *residue indices* (1-based, in the order in
-which the residues appear in `atoms`).
-
-Hydrogen atoms are always ignored. Two residues are in contact if any pair of
-their heavy atoms satisfies the criterion of `method`:
-
-- `:shadow`: the shadow map of Noel, Whitford and Onuchic
-  (https://doi.org/10.1021/jp300852d), the default of SMOG 2: atoms closer than
-  `cutoff` are in contact unless a third atom lies within `shadowing_radius` of
-  the segment that joins them. Atoms of residues closer in sequence than
-  `min_sequence_distance` do not form contacts, but do cast shadows.
-- `:cutoff`: any two heavy atoms closer than `cutoff` are in contact (the
-  "CSU-like" cutoff map).
-
-Only residue pairs separated by at least `min_sequence_distance` positions in
-the sequence are returned.
-
-"""
-function native_contacts(
-    atoms::AbstractVector{<:PDBTools.Atom};
-    method::Symbol=:shadow,
-    cutoff::Real=6.0,
-    shadowing_radius::Real=1.0,
-    min_sequence_distance::Integer=4,
-)
-    method in (:shadow, :cutoff) || throw(ArgumentError("""\n
-        Unknown contact map method: :$method. Use :shadow or :cutoff.
-
-    """))
-    # the heavy atoms, and the index in the sequence of the residue of each one
-    x = SVector{3,Float64}[]
-    iresidue = Int32[]
-    for (ires, residue) in enumerate(PDBTools.eachresidue(atoms)), at in residue
-        PDBTools.element(at) == "H" && continue
-        push!(x, SVector{3,Float64}(PDBTools.position(at)))
-        push!(iresidue, ires)
-    end
-    isempty(x) && throw(ArgumentError("No heavy atoms found in the given structure."))
-
-    # candidate pairs of heavy atoms within the cutoff
-    pairs = _pairs_within(x, cutoff)
-    neighbors = method == :shadow ? _neighbor_lists(pairs, length(x)) : Vector{Int32}[]
-
-    contacts = Set{Tuple{Int32,Int32}}()
-    for (i, j) in pairs
-        ri, rj = iresidue[i], iresidue[j]
-        abs(ri - rj) >= min_sequence_distance || continue
-        if method == :cutoff || !_is_shadowed(x, i, j, neighbors, shadowing_radius)
-            push!(contacts, minmax(ri, rj))
-        end
-    end
-    return sort!(collect(contacts))
-end
-
-#
-# All pairs (i,j), i<j, with |x[i]-x[j]| < cutoff. Uses CellListMap for large
-# systems and the direct O(N²) loop for small ones, where it is faster.
-#
-function _pairs_within(x::AbstractVector{<:SVector{3}}, cutoff::Real)
-    n = length(x)
-    pairs = Tuple{Int32,Int32}[]
-    if n < 500
-        c2 = cutoff^2
-        for i in 1:n-1, j in i+1:n
-            d = x[i] - x[j]
-            dot(d, d) < c2 && push!(pairs, (Int32(i), Int32(j)))
-        end
-    else
-        sys = CellListMap.ParticleSystem(;
-            xpositions=x, cutoff=cutoff, output=pairs, output_name=:pairs, parallel=false,
-        )
-        CellListMap.pairwise!(
-            function (pair, pairs)
-                push!(pairs, (Int32(min(pair.i, pair.j)), Int32(max(pair.i, pair.j))))
-                return pairs
-            end,
-            sys,
-        )
-        sort!(pairs)
-    end
-    return pairs
-end
-
-# Neighbor lists (within cutoff) of every atom, for the shadowing test
-function _neighbor_lists(pairs::AbstractVector{<:Tuple{Integer,Integer}}, n::Integer)
-    neighbors = [Int32[] for _ in 1:n]
-    for (i, j) in pairs
-        push!(neighbors[i], j)
-        push!(neighbors[j], i)
-    end
-    return neighbors
-end
-
-#
-# Shadowing test: atom k shadows the i-j contact if its center lies within
-# `radius` of the segment joining i and j (excluding the segment ends).
-#
-function _is_shadowed(
-    x::AbstractVector{<:SVector{3}}, i::Integer, j::Integer,
-    neighbors::Vector{Vector{Int32}}, radius::Real,
-)
-    xi, xj = x[i], x[j]
-    v = xj - xi
-    v2 = dot(v, v)
-    v2 ≈ 0 && return false
-    r2 = radius^2
-    # a shadowing atom must be a neighbor of i (it has to be within the segment,
-    # which is itself shorter than the cutoff)
-    for k in neighbors[i]
-        (k == i || k == j) && continue
-        w = x[k] - xi
-        t = dot(w, v) / v2
-        (t <= 0 || t >= 1) && continue # projects outside the segment
-        p = w - t * v
-        dot(p, p) < r2 && return true
-    end
-    return false
-end
 
 """
     StructureBasedModel(atoms::AbstractVector{<:PDBTools.Atom}; kargs...)
     StructureBasedModel(pdbfile::AbstractString; kargs...)
     StructureBasedModel(positions::AbstractVector{<:AbstractVector}, resnames::AbstractVector{<:AbstractString}; kargs...)
 
-Builds the topology of a Cα structure-based (Gō-like) model from a native
+Builds a Cα structure-based (Gō-like) model from a native
 structure, returning a [`StructureBasedModel`](@ref).
 
 The bond lengths, angles and dihedral angles of the model are those of the
@@ -170,7 +44,7 @@ as keyword arguments (default: a single chain, numbered from 1).
 ```julia-repl
 julia> using MolSimToolkit, PDBTools, LazyArtifacts
 
-julia> top = StructureBasedModel(read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein"))
+julia> sbm = StructureBasedModel(read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein"))
 ```
 
 """
@@ -296,40 +170,30 @@ function _structure_based_model(
     )
 end
 
-@testitem "contact map and topology generation" begin
+@testitem "SBM construction" begin
     using MolSimToolkit
-    using MolSimToolkit.StructureBasedModels: native_contacts, natoms, ncontacts
+    using MolSimToolkit.StructureBasedModels: natoms, ncontacts
     using PDBTools
     using LazyArtifacts
     using StaticArrays: SVector
 
     ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
 
-    # The shadow map is a subset of the cutoff map with the same cutoff
-    cm_cut = native_contacts(ats; method=:cutoff, cutoff=6.0)
-    cm_shadow = native_contacts(ats; method=:shadow, cutoff=6.0)
-    @test length(cm_shadow) <= length(cm_cut)
-    @test issubset(cm_shadow, cm_cut)
-    # Sequence separation is respected
-    @test all(abs(j - i) >= 4 for (i, j) in cm_shadow)
-    # A larger cutoff finds more contacts
-    @test length(native_contacts(ats; method=:cutoff, cutoff=8.0)) >= length(cm_cut)
-
-    top = StructureBasedModel(ats)
-    @test natoms(top) == length(eachresidue(ats))
-    @test length(top.bonds) == natoms(top) - 1
-    @test length(top.angles) == natoms(top) - 2
-    @test length(top.dihedrals) == 2 * (natoms(top) - 3)
-    @test ncontacts(top) == length(cm_shadow)
+    sbm = StructureBasedModel(ats)
+    @test natoms(sbm) == length(eachresidue(ats))
+    @test length(sbm.bonds) == natoms(sbm) - 1
+    @test length(sbm.angles) == natoms(sbm) - 2
+    @test length(sbm.dihedrals) == 2 * (natoms(sbm) - 3)
+    @test [(c.i, c.j) for c in sbm.contacts] == native_contacts(ats)
     # bond lengths are the native Cα-Cα distances, ≈ 3.8 Å
-    @test all(3.7 < b.r0 < 3.95 for b in top.bonds)
+    @test all(3.7 < b.r0 < 3.95 for b in sbm.bonds)
 
     # Two chains: no bonded terms across the chain break
     ats2 = read_pdb(PDBTools.test_file("dimer.pdb"), "protein")
     nchains = length(unique(chain.(ats2)))
     if nchains > 1 && length(filter(at -> name(at) == "CA", ats2)) == length(eachresidue(ats2))
-        top2 = StructureBasedModel(ats2; warn_chain_breaks=false)
-        @test length(top2.bonds) <= natoms(top2) - nchains
+        sbm2 = StructureBasedModel(ats2; warn_chain_breaks=false)
+        @test length(sbm2.bonds) <= natoms(sbm2) - nchains
     end
 
     # A structure with gaps in the residue numbering must not produce bonds
@@ -338,15 +202,15 @@ end
     # produce "bonds" tens of Å long.
     gapped = read_pdb(PDBTools.test_file("2RN2_native.pdb"), "protein")
     clean = read_pdb(PDBTools.test_file("2RN2_clean.pdb"), "protein")
-    top_gapped = @test_logs (:warn,) match_mode = :any StructureBasedModel(gapped)
-    top_clean = StructureBasedModel(clean)
-    @test natoms(top_gapped) == natoms(top_clean)
-    @test length(top_gapped.bonds) < length(top_clean.bonds)
-    @test length(top_clean.bonds) == natoms(top_clean) - 1
+    sbm_gapped = @test_logs (:warn,) match_mode = :any StructureBasedModel(gapped)
+    sbm_clean = StructureBasedModel(clean)
+    @test natoms(sbm_gapped) == natoms(sbm_clean)
+    @test length(sbm_gapped.bonds) < length(sbm_clean.bonds)
+    @test length(sbm_clean.bonds) == natoms(sbm_clean) - 1
     # every bond is a real peptide-bond Cα-Cα distance (the shortest ones are
     # the cis peptide bonds of the prolines, at ≈ 2.9 Å)
-    @test all(2.8 < b.r0 < 3.95 for b in top_gapped.bonds)
-    @test all(2.8 < b.r0 < 3.95 for b in top_clean.bonds)
+    @test all(2.8 < b.r0 < 3.95 for b in sbm_gapped.bonds)
+    @test all(2.8 < b.r0 < 3.95 for b in sbm_clean.bonds)
     # and every such structure warns, not only the first one of the session
     @test_logs (:warn,) match_mode = :any StructureBasedModel(gapped)
     # the warning can be silenced
@@ -354,20 +218,8 @@ end
 
     # the model can be built from a file as well as from the atoms
     from_file = StructureBasedModel(PDBTools.test_file("1MJC_native.pdb"))
-    @test natoms(from_file) == natoms(top)
-    @test ncontacts(from_file) == ncontacts(top)
-
-    # The pair search has two implementations, chosen by size, and they must
-    # agree: the direct loop below 500 particles and CellListMap above it.
-    using MolSimToolkit.StructureBasedModels: _pairs_within
-    using Random: MersenneTwister
-    rng = MersenneTwister(1)
-    brute(p, c) = Set((i, j) for i in 1:length(p)-1, j in 1:length(p)
-                      if j > i && sum(abs2, p[i] - p[j]) < c^2)
-    for n in (200, 600)   # below and above the threshold, the two branches
-        p = [30 * SVector{3,Float64}(rand(rng, 3)) for _ in 1:n]
-        @test Set(_pairs_within(p, 6.0)) == brute(p, 6.0)
-    end
+    @test natoms(from_file) == natoms(sbm)
+    @test ncontacts(from_file) == ncontacts(sbm)
 
     # the positions-and-names constructor finds the contacts of a chain long
     # enough to have any: a four-bead square has none at a separation of 4.

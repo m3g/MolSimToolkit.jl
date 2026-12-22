@@ -167,7 +167,7 @@ parity of the next exchange attempt.
 
 The file records the configuration, the velocities of a dynamics, the state of
 every random number generator, the Monte-Carlo move sizes, the running energies
-and the acceptance statistics. It does not record the topology, the temperature
+and the acceptance statistics. It does not record the model, the temperature
 ladder or any of the simulation settings: `read_checkpoint!` restores the state
 into a simulation that the caller has built in the same way as the original one,
 and checks that it matches.
@@ -179,7 +179,7 @@ checkpointing leaves the previous checkpoint intact.
 ## Example
 
 ```julia-repl
-julia> remd = SBMReplicaExchange(top, x0, 130, 210, 16);
+julia> remd = SBMReplicaExchange(sbm, x0, 130, 210, 16);
 
 julia> write_checkpoint("run.ckp", remd; step=100_000)
 
@@ -212,7 +212,7 @@ function _write_checkpoint(io::IO, sim, step::Int64, parity::Int64)
     _wr(io, _CHECKPOINT_VERSION)
     _wr(io, _checkpoint_kind(sim))
     _wr(io, Int64(length(replicas)))
-    _wr(io, Int64(natoms(first(replicas).top)))
+    _wr(io, Int64(natoms(first(replicas).sbm)))
     _wr(io, step)
     _wr(io, parity)
     _wr(io, Int64(nexchange))
@@ -249,7 +249,7 @@ and returns `(; step, parity)`, the position in the run at which the checkpoint
 was taken.
 
 `sim` must be built exactly as the simulation that wrote the file was: same
-topology, same temperatures, same sampler, same cosolvent. What is read back is
+model, same temperatures, same sampler, same cosolvent. What is read back is
 the state, not the model; the number of replicas, the number of beads, the
 sampler, the temperature ladder and the presence of a cosolvent are checked
 against `sim` and a mismatch is an error. Anything else that differs — the
@@ -299,8 +299,8 @@ function _read_checkpoint!(io::IO, sim, path::AbstractString)
 
     """))
     n = _rd(io, Int64)
-    n == natoms(first(replicas).top) || throw(ArgumentError("""\n
-        $path holds $n beads, but this topology has $(natoms(first(replicas).top)).
+    n == natoms(first(replicas).sbm) || throw(ArgumentError("""\n
+        $path holds $n beads, but this model has $(natoms(first(replicas).sbm)).
 
     """))
     step = _rd(io, Int64)
@@ -354,21 +354,21 @@ end
     using StaticArrays: SVector
 
     ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
-    top = StructureBasedModel(ats)
+    sbm = StructureBasedModel(ats)
     x0 = [SVector{3,Float64}(position(at)) for at in ats if name(at) == "CA"]
     dir = mktempdir()
 
     # --- a single Monte-Carlo simulation: stopping and restarting is the same
     # --- as never having stopped
-    whole = SBMSimulation(top, x0; temperature=150.0, seed=7)
+    whole = SBMSimulation(sbm, x0; temperature=150.0, seed=7)
     step!(whole, 400)
 
-    piece = SBMSimulation(top, x0; temperature=150.0, seed=7)
+    piece = SBMSimulation(sbm, x0; temperature=150.0, seed=7)
     step!(piece, 150)
     file = joinpath(dir, "mc.ckp")
     write_checkpoint(file, piece; step=150)
     # a fresh object, built the same way, that knows nothing of the run
-    restored = SBMSimulation(top, x0; temperature=150.0, seed=7)
+    restored = SBMSimulation(sbm, x0; temperature=150.0, seed=7)
     info = read_checkpoint!(restored, file)
     @test info.step == 150
     @test info.parity == 0
@@ -384,7 +384,7 @@ end
     # --- replica exchange, with the move sizes adapted during an equilibration
     # --- so that the restored state is not the one a fresh object would have
     temperatures = temperature_ladder(140, 170, 4)
-    mkremd() = SBMReplicaExchange(top, x0, temperatures; nexchange=5, parallel=false, seed=11)
+    mkremd() = SBMReplicaExchange(sbm, x0, temperatures; nexchange=5, parallel=false, seed=11)
     ref = mkremd()
     simulate!(ref; nsteps=200, nequil=100, save_positions=50)
     run = mkremd()
@@ -420,12 +420,12 @@ end
     @test back.nattempts == ref.nattempts && back.naccepted == ref.naccepted
 
     # --- a cosolvent: the burial coordinates are recomputed, not stored
-    cos_sim = SBMSimulation(top, x0; temperature=150.0, seed=3,
+    cos_sim = SBMSimulation(sbm, x0; temperature=150.0, seed=3,
         cosolvent=SBMCosolvent("urea"; concentration=2.0))
     step!(cos_sim, 200)
     cfile = joinpath(dir, "cos.ckp")
     write_checkpoint(cfile, cos_sim; step=200)
-    cos_back = SBMSimulation(top, x0; temperature=150.0, seed=3,
+    cos_back = SBMSimulation(sbm, x0; temperature=150.0, seed=3,
         cosolvent=SBMCosolvent("urea"; concentration=2.0))
     read_checkpoint!(cos_back, cfile)
     @test cos_back.x == cos_sim.x
@@ -435,11 +435,11 @@ end
     @test cos_back.x == cos_sim.x
 
     # --- dynamics: the velocities have to survive too
-    dyn = SBMDynamics(top, x0; temperature=150.0, seed=5)
+    dyn = SBMDynamics(sbm, x0; temperature=150.0, seed=5)
     step!(dyn, 300)
     dfile = joinpath(dir, "md.ckp")
     write_checkpoint(dfile, dyn; step=300)
-    dyn_back = SBMDynamics(top, x0; temperature=150.0, seed=5)
+    dyn_back = SBMDynamics(sbm, x0; temperature=150.0, seed=5)
     read_checkpoint!(dyn_back, dfile)
     @test dyn_back.x == dyn.x
     @test dyn_back.v == dyn.v
@@ -480,7 +480,7 @@ end
     for nsteps in (100, 200, 300)
         simulate!(mkremd(); nsteps, save_positions=50, checkpoint=cfile2, restart=true, trajectory_file=tfile)
     end
-    steps(name) = sbm_trajectory(Simulation(top, joinpath(dir, name))).step
+    steps(name) = sbm_trajectory(Simulation(sbm, joinpath(dir, name))).step
     @test steps("run_1.dcd") == [50, 100]
     @test steps("run_restart1_1.dcd") == [150, 200]
     @test steps("run_restart2_4.dcd") == [250, 300]
@@ -499,12 +499,12 @@ end
     @test_throws ArgumentError simulate!(mkremd(); nsteps=10, save_positions=10, checkpoint=sfile, checkpoint_every=-1)
 
     # --- mismatches are caught instead of corrupting the run
-    @test_throws ArgumentError read_checkpoint!(SBMDynamics(top, x0), file)
+    @test_throws ArgumentError read_checkpoint!(SBMDynamics(sbm, x0), file)
     @test_throws ArgumentError read_checkpoint!(mkremd(), file)
     @test_throws ArgumentError read_checkpoint!(
-        SBMSimulation(top, x0; temperature=150.0,
+        SBMSimulation(sbm, x0; temperature=150.0,
             cosolvent=SBMCosolvent("urea"; concentration=2.0)), file)
-    other = SBMReplicaExchange(top, x0, temperature_ladder(140, 175, 4); nexchange=5, parallel=false)
+    other = SBMReplicaExchange(sbm, x0, temperature_ladder(140, 175, 4); nexchange=5, parallel=false)
     @test_throws ArgumentError read_checkpoint!(other, rfile)
     @test_throws ArgumentError read_checkpoint!(restored, joinpath(dir, "missing.ckp"))
 
@@ -514,7 +514,7 @@ end
     for ncut in (8, 16, length(whole_file) ÷ 2)
         cut = joinpath(dir, "cut$ncut.ckp")
         write(cut, whole_file[1:end-ncut])
-        @test_throws ArgumentError read_checkpoint!(SBMSimulation(top, x0; temperature=150.0), cut)
+        @test_throws ArgumentError read_checkpoint!(SBMSimulation(sbm, x0; temperature=150.0), cut)
     end
     # a failed write leaves the previous checkpoint untouched
     before = read(file)

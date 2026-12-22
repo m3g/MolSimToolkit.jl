@@ -123,6 +123,25 @@ end
     @test all(unitcell(frame) ≈ UnitCell([20.0, 20.0, 20.0]) for frame in fixed)
     @test all(isnothing(unitcell(frame)) for frame in Simulation(atoms, pc))
 
+    # the atoms can be given as a file name as well, as for any other trajectory
+    using MolSimToolkit.Testing, LazyArtifacts
+    popc = Simulation(test_file("popc_membrane.pdb"), test_file("popc_membrane.dcd"))
+    x = [copy(positions(frame)) for frame in popc]
+    memory = Simulation(test_file("popc_membrane.pdb"), PlainCoordinates(x); first=2)
+    @test memory isa Simulation{StandardSimulationType}
+    @test path_pdb(memory) == path_pdb(popc)
+    @test length(memory) == 4
+    @test positions(first_frame!(memory)) == x[2]
+    # and the kind can be given with every type of input
+    struct OtherKind <: AbstractSimulationType end
+    @test simulation_kind(Simulation{OtherKind}(atoms, pc)) == OtherKind
+    dcd = test_file("popc_membrane.dcd")
+    for files in ((dcd, dcd), ([dcd, dcd],)), ats in (path_pdb(popc), popc.atoms)
+        sim = Simulation{OtherKind}(ats, files...)
+        @test simulation_kind(sim) == OtherKind
+        @test raw_length(sim) == 10
+    end
+
     # the two ways to be malformed
     @test_throws ArgumentError PlainCoordinates(Vector{Vector{SVector{3,Float64}}}())
     @test_throws ArgumentError PlainCoordinates([[SVector(0.0, 0.0, 0.0)], frames[1]])

@@ -24,10 +24,10 @@ export get_atoms
 """
     AbstractSimulationType
 
-Supertype of the kinds a [`Simulation`](@ref) can be. The kind is the first
-type parameter of a `Simulation`, and it is what lets an analysis dispatch on
-the sort of simulation it is given rather than on what its frames happen to
-contain. [`StandardSimulationType`](@ref) is the default.
+Supertype of the kinds a [`Simulation`](@ref) can be. The kind says which sort of
+simulation the frames come from, and is the first type parameter of a
+`Simulation`, so that an analysis can dispatch on it.
+[`StandardSimulationType`](@ref) is the default.
 
 """
 abstract type AbstractSimulationType end
@@ -44,79 +44,76 @@ and making no assumption beyond it, dispatches on this.
 struct StandardSimulationType <: AbstractSimulationType end
 
 """
-    Simulation(pdb_file::String, trajectory_file::String; frames=[1,2,3,5], unitcell=nothing)
-    Simulation(pdb_file::String, trajectory_file::String; frames=9:2:20, unitcell=nothing)
-    Simulation(pdb_file::String, trajectory_file::String; first=1, last=nothing, step=1, unitcell=nothing)
-    Simulation(pdb_file::String, trajectory_file1::String, trajectory_file2::String, ...; kargs...)
-    Simulation(pdb_file::String, trajectory_files::AbstractVector{<:AbstractString}; kargs...)
-    Simulation(atoms::AbstractVector{<:AtomType}, trajectory_file::String; kargs...)
-    Simulation(atoms::AbstractVector{<:AtomType}, trajectory_file1::String, trajectory_file2::String, ...; kargs...)
-    Simulation(atoms::AbstractVector{<:AtomType}, trajectory_files::AbstractVector{<:AbstractString}; kargs...)
+    Simulation(atoms, trajectory; frames=nothing, first=1, last=nothing, step=1, unitcell=nothing)
+    Simulation{Kind}(atoms, trajectory; kargs...)
 
-Creates a new `Simulation` object.
+Creates a `Simulation`: the atoms of a system and the frames of its trajectory,
+which can be iterated over, and are read one at a time.
 
-The first argument defines the atoms of the simulation, and can be:
+## Arguments
 
-- `pdb_file`: the name of a PDB or mmCIF file. The atoms are read with `PDBTools.read_pdb`, and
-  will be of type `PDBTools.Atom`.
-- `atoms`: a vector of atoms. This is useful when the atoms are provided by a different source than
-  a PDB file, or were modified after being read. The atom type is not restricted to `PDBTools.Atom`:
-  other atom types are supported, if the `MolSimToolkit.atomic_mass(::AtomType)` function is defined
-  for the atom type. In this case `path_pdb(simulation)` returns `nothing`.
+`atoms` can be:
 
-The following arguments are the trajectory files. More than one trajectory file can be provided,
-either as additional arguments or as a vector of file names. The files are considered sequential
-parts of the same simulation: frames are numbered continuously across files, in the order the files
-were given, and all analyses can be performed on the concatenated trajectory. All files must contain
-the same number of atoms.
+- **the name of a PDB or mmCIF file**, which is read with `PDBTools.read_pdb`.
+- **a vector of atoms**, when they come from a different source or were modified
+  after being read. Atom types other than `PDBTools.Atom` are supported, if
+  `MolSimToolkit.atomic_mass(::AtomType)` is defined for them.
 
-The keyword arguments `kargs...` are the same for all constructors.
+`trajectory` can be:
 
-The `frames` or `first`, `last`, and `step` arguments can be used to specify the frames to be iterated over:
+- **the name of a trajectory file**.
+- **several file names**, as a vector or as additional arguments. They are
+  consecutive parts of one trajectory: the frames are numbered continuously
+  across the files, in the order given, and all must have the same number of atoms.
+- **[`PlainCoordinates`](@ref)**, for frames held in memory.
 
-- `frames` can be a vector of frame indices, e. g., `frames=[1,2,3,5]` or `frames=9:2:20`.
-- `first`, `last`, and `step` are Integers that specify the frames to be iterated over. 
-   If `last` is not specified, the last frame in the trajectory will be used.
+`Kind` is the kind of the simulation, on which analyses can dispatch. It is
+[`StandardSimulationType`](@ref) if not given, and is what
+[`simulation_kind`](@ref) returns.
 
-By default, the unit cell of each frame is read from the trajectory file. The `unitcell` keyword
-sets a fixed unit cell, which will be used for all frames, ignoring the unit cell of the trajectory
-(useful for trajectories without unit cell information, or of constant-volume simulations):
+## Keyword arguments
 
-- `unitcell=true`: use the unit cell of the PDB file (or of the `atoms`, if they are a `PDBTools.Structure` with a unit cell).
-- `unitcell=uc`: use the unit cell `uc`, a `UnitCell` object, which can be created from the sides of
-   an orthorhombic box, the matrix of lattice vectors, or the lattice parameters (see the
-   [`UnitCell` documentation of PDBTools](https://m3g.github.io/PDBTools.jl/stable/)). Other values
-   are converted with `UnitCell(uc)`, e. g. `unitcell=[10.0, 10.0, 10.0]`.
+- `frames`: the indices of the frames to iterate over, as in `frames=[1,2,3,5]`
+  or `frames=9:2:20`.
+- `first`, `last`, `step`: the same as a range, instead of `frames`. By default,
+  all frames.
+- `unitcell`: a fixed unit cell for all frames, used instead of the one of the
+  trajectory. Useful if the trajectory has no unit cell, or for simulations at
+  constant volume. With `unitcell=true` it is the unit cell of the PDB file (or of
+  `atoms`, if they are a `PDBTools.Structure` with a unit cell). Anything else is
+  a `UnitCell` or is converted to one: the sides of an orthorhombic box, as in
+  `unitcell=[10.0, 10.0, 10.0]`, the matrix of lattice vectors, or the lattice
+  parameters (see the
+  [`UnitCell` documentation of PDBTools](https://m3g.github.io/PDBTools.jl/stable/)).
 
-A `Simulation` object contains a trajectory file and a PDB data of the atoms. It can be iterated over to
-obtain the frames in the trajectory. The `Simulation` object is a mutable struct
-that contains the following data, that can be retrieved by the corresponding
-functions:
+## Using a `Simulation`
 
-- `frame_range(::Simulation)`: the list of frames to be iterated over
-- `frame_index(::Simulation)`: the index of the current frame in the trajectory
-- `length(::Simulation)`: the number of frames to be iterated over in the trajectory file, considering the current range
-- `raw_length(::Simulation)`: the number of frames in the trajectory file
-- `get_atoms(::Simulation)`: get the atoms of the simulation, with the positions and unit cell of the current frame, as a `PDBTools.Structure`.
-- `unitcell(::Frame)`: the unit cell of a frame (`unitcell(current_frame(simulation))` for the current frame).
+Iterating over it gives its frames. `pairs(simulation)` gives each frame with its
+index in the trajectory, and `enumerate(simulation)` with a counter.
 
-The Simulation object can also be manipulated by the following functions:
+These functions query it:
 
-- `close(::Simulation)`: closes the trajectory file
-- `restart!(::Simulation)`: restarts the iteration over the trajectory file, current frame is the first frame.
-- `first_frame!(::Simulation)`: restarts the iteration over the trajectory file and places the current frame at the first frame in the trajectory
-- `current_frame(::Simulation)`: returns the current frame in the trajectory
-- `next_frame!(::Simulation)`: reads the next frame in the trajectory file and returns it. Moves the current frame to the next one.
-- `set_frame_range!(::Simulation; first, last, step)`: resets the range of frames to be iterated over. 
-- `get_frame!(::Simulation, iframe)`: returns the frame at the given index in the trajectory.
-- `goto_frame!(::Simulation, iframe)`: similar to `get_frame!`, but returns the `Simulation` object placed in the desired frame.
+- `length`: number of frames to be iterated over, in the current range
+- `raw_length`: total number of frames of the trajectory
+- `frame_range`: indices of the frames to be iterated over
+- `frame_index`: index of the current frame in the trajectory
+- `get_atoms`: the atoms, with the positions and the unit cell of the current
+  frame, as a `PDBTools.Structure`
+- `path_pdb`, `path_trajectory`: where the atoms and the frames were read from
+- `simulation_kind`: the kind of the simulation
 
-One important feature of the `Simulation` object is that it can be iterated over, frame by frame. 
+and these move it to another frame, or change it:
 
-The `pairs` iterator can also be used to iterate over the frames, returning a tuple with the frame index
-and the frame itself. 
+- `current_frame`: returns the current frame
+- `first_frame!`, `next_frame!`: move to the first or to the next frame
+- `get_frame!`, `goto_frame!`: move to the frame of the given index, returning the
+  frame or the simulation, respectively
+- `restart!`: restarts the iteration
+- `set_frame_range!`: changes the frames to be iterated over
+- `close`: closes the trajectory
 
-The `enumerate` iterator can also be used to iterate over the frames, returning a tuple with the frame counter and the frame itself.
+The positions and the unit cell of a [`Frame`](@ref) are obtained with
+[`positions`](@ref) and [`unitcell`](@ref).
 
 # Examples
 
@@ -257,41 +254,37 @@ function set_frame_range!(simulation::Simulation; frames=nothing, first=nothing,
     return simulation
 end
 
-#=
-
-Creates a new Simulation object from a Trajectory. If `frame_range` is not
-specified, the Simulation will iterate over all frames in the file. If `frame_range`
-is specified, the Simulation will iterate over the frames in the range.
-
-This function is not supposed to be called directly. Use the Simulation(file) function.
-
-=#
+#
+# The one constructor of a `Simulation` from its atoms and its trajectory. What each
+# of the two can be is settled by `_read_atoms` and `_open_trajectory`.
+#
 function Simulation{Kind}(
-    pdb_file::Union{Nothing,String},
-    atoms::AbstractVector{AtomType},
-    trajectory::Trajectory,
-    frames, first, last, step, unitcell
-) where {Kind<:AbstractSimulationType,AtomType}
-    frame_range = _set_range(trajectory, frames, first, last, step)
-    frame = read(trajectory)
+    atoms::Union{AbstractString,AbstractVector}, trajectory, more_files::AbstractString...;
+    frames=nothing, first=nothing, last=nothing, step=nothing, unitcell=nothing,
+) where {Kind<:AbstractSimulationType}
+    pdb_file, ats = _read_atoms(atoms)
+    uc = _fixed_unitcell(ats, unitcell)
+    traj = _open_trajectory(trajectory, more_files...)
+    range = _set_range(traj, frames, first, last, step)
+    frame = read(traj)
     read_lock = ReentrantLock()
-    frame_index = 1
-    uc = _fixed_unitcell(atoms, unitcell)
-    simulation = Simulation{Kind}(pdb_file, atoms, frame_range, frame, frame_index, trajectory, uc, read_lock)
+    simulation = Simulation{Kind,eltype(ats),typeof(ats),typeof(frame),typeof(traj),typeof(read_lock)}(
+        pdb_file, ats, range, frame, 1, traj, uc, read_lock,
+    )
     restart!(simulation)
     return simulation
 end
+Simulation(
+    atoms::Union{AbstractString,AbstractVector}, trajectory, more_files::AbstractString...; kargs...
+) = Simulation{StandardSimulationType}(atoms, trajectory, more_files...; kargs...)
 
-# Fills in the remaining type parameters from the fields, so that `Simulation{Kind}(...)`
-# is all a caller -- or another constructor -- ever has to write.
-function Simulation{Kind}(
-    pdb_file::Union{Nothing,String}, atoms::V, frame_range::Vector{Int}, frame::F,
-    frame_index::Int, trajectory::T, unitcell::Union{Nothing,UnitCell}, read_lock::L,
-) where {Kind<:AbstractSimulationType,V<:AbstractVector,F<:Frame,T<:Trajectory,L<:ReentrantLock}
-    return Simulation{Kind,eltype(V),V,F,T,L}(
-        pdb_file, atoms, frame_range, frame, frame_index, trajectory, unitcell, read_lock,
-    )
-end
+# The name of the file the atoms were read from, if any, and the atoms
+_read_atoms(pdb_file::AbstractString) = (String(pdb_file), PDBTools.read_pdb(pdb_file))
+_read_atoms(atoms::AbstractVector) = (nothing, atoms)
+
+_open_trajectory(file::AbstractString, more_files::AbstractString...) = Trajectory([file, more_files...])
+_open_trajectory(trajectory::Trajectory) = trajectory
+_open_trajectory(source) = Trajectory(source) # file names, or frames in memory
 
 # Fixed unit cell of the simulation, from the `unitcell` keyword of the constructor
 _fixed_unitcell(_, ::Nothing) = nothing
@@ -316,68 +309,12 @@ function _set_fixed_unitcell!(simulation::Simulation)
     return simulation
 end
 
-#= 
-    Simulation(pdb_file::String, trajectory_file::String; first=1, last=nothing, step=1)
-
-Creates a new `Simulation` object. If `first`, `last`, and `step` are not specified, the
-Simulation will iterate over all frames in the file. This is the default constructor expected
-to be used.
-
-=#
-function Simulation{Kind}(
-    pdb_file::String, trajectory_files::AbstractVector{<:AbstractString}; 
-    frames=nothing, first=nothing, last=nothing, step=nothing, unitcell=nothing
-) where {Kind<:AbstractSimulationType}
-    atoms = PDBTools.read_pdb(pdb_file)
-    return Simulation{Kind}(pdb_file, atoms, Trajectory(trajectory_files), frames, first, last, step, unitcell)
-end
-
-function Simulation{Kind}(
-    atoms::AbstractVector{AtomType}, trajectory_files::AbstractVector{<:AbstractString};
-    frames=nothing, first=nothing, last=nothing, step=nothing, unitcell=nothing
-) where {Kind<:AbstractSimulationType,AtomType}
-    return Simulation{Kind}(nothing, atoms, Trajectory(trajectory_files), frames, first, last, step, unitcell)
-end
-
-Simulation{Kind}(pdb_file::String, trajectory_file::String, more_trajectory_files::String...; kargs...) where {Kind<:AbstractSimulationType} = 
-    Simulation{Kind}(pdb_file, [trajectory_file, more_trajectory_files...]; kargs...)
-Simulation{Kind}(atoms::AbstractVector, trajectory_file::String, more_trajectory_files::String...; kargs...) where {Kind<:AbstractSimulationType} = 
-    Simulation{Kind}(atoms, [trajectory_file, more_trajectory_files...]; kargs...)
-
-# From a source that is not a file name: coordinates held in memory, or a `Trajectory`
-# already built around any source. This is the path a simulation run in this session
-# takes to become a `Simulation`.
-function Simulation{Kind}(
-    atoms::AbstractVector, trajectory::Trajectory;
-    frames=nothing, first=nothing, last=nothing, step=nothing, unitcell=nothing,
-) where {Kind<:AbstractSimulationType}
-    return Simulation{Kind}(nothing, atoms, trajectory, frames, first, last, step, unitcell)
-end
-Simulation{Kind}(atoms::AbstractVector, source::PlainCoordinates; kargs...) where {Kind<:AbstractSimulationType} =
-    Simulation{Kind}(atoms, Trajectory(source); kargs...)
-Simulation(atoms::AbstractVector, trajectory::Trajectory; kargs...) =
-    Simulation{StandardSimulationType}(atoms, trajectory; kargs...)
-Simulation(atoms::AbstractVector, source::PlainCoordinates; kargs...) =
-    Simulation{StandardSimulationType}(atoms, source; kargs...)
-
-# A `Simulation` built from a topology and a trajectory file is a molecular-dynamics
-# trajectory unless the caller says otherwise, which is what every call wanted before
-# the kind existed and is what nearly every call wants now.
-Simulation(pdb_file::String, trajectory_files::AbstractVector{<:AbstractString}; kargs...) =
-    Simulation{StandardSimulationType}(pdb_file, trajectory_files; kargs...)
-Simulation(atoms::AbstractVector, trajectory_files::AbstractVector{<:AbstractString}; kargs...) =
-    Simulation{StandardSimulationType}(atoms, trajectory_files; kargs...)
-Simulation(pdb_file::String, trajectory_file::String, more_trajectory_files::String...; kargs...) = 
-    Simulation{StandardSimulationType}(pdb_file, [trajectory_file, more_trajectory_files...]; kargs...)
-Simulation(atoms::AbstractVector, trajectory_file::String, more_trajectory_files::String...; kargs...) = 
-    Simulation{StandardSimulationType}(atoms, [trajectory_file, more_trajectory_files...]; kargs...)
-
 """
     simulation_kind(simulation::Simulation)
 
-Returns the kind of a simulation: the first of its type parameters, which is
-[`StandardSimulationType`](@ref) for one built from a topology and a trajectory file.
-It is what makes an analysis dispatch on the sort of simulation it is given.
+Returns the kind of a simulation, which is its first type parameter:
+[`StandardSimulationType`](@ref), unless another one was given to the constructor
+or set by the function that produced the simulation.
 
 ## Example
 
@@ -408,7 +345,7 @@ frame_index(simulation::Simulation) = simulation.frame_index
 """
     close(simulation::Simulation)
 
-Closes the trajectory file.
+Closes the trajectory.
 
 """
 Base.close(simulation::Simulation) = close(simulation.trajectory)
@@ -416,8 +353,8 @@ Base.close(simulation::Simulation) = close(simulation.trajectory)
 """
     raw_length(simulation::Simulation)
 
-Returns the number of frames in the trajectory file (or the total number of frames, if
-the simulation was built from multiple trajectory files).
+Returns the total number of frames of the trajectory, considering all files if there is
+more than one, and independently of the current frame range.
 
 """
 raw_length(simulation::Simulation) = raw_length(simulation.trajectory)
@@ -425,8 +362,7 @@ raw_length(simulation::Simulation) = raw_length(simulation.trajectory)
 """
     length(simulation::Simulation)
 
-Returns the number of frames to be iterated over in the trajectory file,
-considering the current frame range.
+Returns the number of frames to be iterated over, considering the current frame range.
 
 """
 Base.length(simulation::Simulation) = length(simulation.frame_range)

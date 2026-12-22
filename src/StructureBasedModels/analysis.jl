@@ -2,7 +2,7 @@
 # What a run of a structure-based model is read for. Nothing here is stored by
 # the sampler: the energy, the fraction of native contacts, the radius of
 # gyration and the accessible areas are functions of a configuration, so they
-# are recomputed from the frames, from the topology the trajectory carries.
+# are recomputed from the frames, from the model the trajectory carries.
 #
 # The cost of recomputing them is a small fraction of the cost of producing
 # them -- a step attempts one move per bead -- and the gain is that the
@@ -17,7 +17,7 @@ export total_energy
 # frame: the analyses below differ only in what they do with it.
 function _foreach_configuration(f::F, simulation::SBMSimulationResult) where {F<:Function}
     t = sbm_trajectory(simulation)
-    x = Vector{SVector{3,Float64}}(undef, natoms(t.top))
+    x = Vector{SVector{3,Float64}}(undef, natoms(t.sbm))
     for (iframe, frame) in enumerate(simulation)
         p = MolSimToolkit.positions(frame)
         length(p) == length(x) || throw(ArgumentError("""\n
@@ -39,14 +39,14 @@ Total energy, in kJ/mol, of each frame of a structure-based model simulation,
 including the cosolvent contribution if the run had one. Returns one value per
 frame of the current frame range.
 
-It is recomputed from the coordinates with the topology, the cutoff and the
+It is recomputed from the coordinates with the model, the cutoff and the
 cosolvent model that the run used, so it is the energy of the Hamiltonian that
 was sampled, not a record kept during the run.
 
 ## Example
 
 ```julia-repl
-julia> s = simulate!(SBMSimulation(top, x0; temperature=140.0); nsteps=10^5, save_positions=100);
+julia> s = simulate!(SBMSimulation(sbm, x0; temperature=140.0); nsteps=10^5, save_positions=100);
 
 julia> using Statistics: mean
 
@@ -57,13 +57,13 @@ julia> mean(total_energy(s))
 """
 function total_energy(simulation::SBMSimulationResult)
     t = sbm_trajectory(simulation)
-    index = SBMIndex(t.top)
+    index = SBMIndex(t.sbm)
     # only the coefficients of the state are used here: the energy is a function
     # of each configuration, with nothing carried from one frame to the next
-    state = isnothing(t.cosolvent) ? nothing : SBMCosolventState(t.cosolvent, t.top)
+    state = isnothing(t.cosolvent) ? nothing : SBMCosolventState(t.cosolvent, t.sbm)
     e = Vector{Float64}(undef, length(simulation))
     _foreach_configuration(simulation) do iframe, x
-        e[iframe] = energy(t.top, x; cutoff=t.cutoff, index) + _cosolvent_energy(state, x)
+        e[iframe] = energy(t.sbm, x; cutoff=t.cutoff, index) + _cosolvent_energy(state, x)
     end
     return e
 end
@@ -93,7 +93,7 @@ function fraction_of_native_contacts(simulation::SBMSimulationResult; γ::Real=1
     t = sbm_trajectory(simulation)
     q = Vector{Float64}(undef, length(simulation))
     _foreach_configuration(simulation) do iframe, x
-        q[iframe] = fraction_of_native_contacts(t.top, x; γ)
+        q[iframe] = fraction_of_native_contacts(t.sbm, x; γ)
     end
     return q
 end
@@ -102,13 +102,13 @@ end
     radius_of_gyration(simulation::Simulation)
 
 Radius of gyration, in Å, of each frame of a structure-based model simulation.
-Returns one value per frame of the current frame range.
+Returns one value per frame of the current frame range. The beads have equal weights.
 
 """
 function radius_of_gyration(simulation::SBMSimulationResult)
     rg = Vector{Float64}(undef, length(simulation))
     _foreach_configuration(simulation) do iframe, x
-        rg[iframe] = radius_of_gyration(x)
+        rg[iframe] = MolSimToolkit._radius_of_gyration(x)
     end
     return rg
 end
@@ -145,8 +145,8 @@ function PDBTools.sasa_particles(
     params::SBMAccessibilityParameters=_accessibility_parameters(sbm_trajectory(simulation)),
 )
     t = sbm_trajectory(simulation)
-    acc = SBMAccessibility(t.top; params)
-    n = natoms(t.top)
+    acc = SBMAccessibility(t.sbm; params)
+    n = natoms(t.sbm)
     backbone = Matrix{Float64}(undef, n, length(simulation))
     sidechain = Matrix{Float64}(undef, n, length(simulation))
     _foreach_configuration(simulation) do iframe, x
@@ -164,32 +164,32 @@ _accessibility_parameters(c::SBMCosolvent) = c.params
 @testitem "SBM analysis from a Simulation" begin
     using MolSimToolkit
     using MolSimToolkit.StructureBasedModels: natoms, energy, total_energy,
-        fraction_of_native_contacts, radius_of_gyration
+        fraction_of_native_contacts
     using PDBTools
     using LazyArtifacts
     using StaticArrays: SVector
     using Statistics: mean
 
     ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
-    top = StructureBasedModel(ats)
+    sbm = StructureBasedModel(ats)
     x0 = [SVector{3,Float64}(position(at)) for at in ats if name(at) == "CA"]
 
-    sim = SBMSimulation(top, x0; temperature=140.0, seed=1)
+    sim = SBMSimulation(sbm, x0; temperature=140.0, seed=1)
     s = simulate!(sim; nsteps=400, save_positions=100)
     @test length(s) == 4
     frames = [[SVector{3,Float64}(p) for p in positions(f)] for f in s]
 
     # every observable is the one the single-configuration function gives
-    @test total_energy(s) ≈ [energy(top, x) for x in frames]
-    @test fraction_of_native_contacts(s) ≈ [fraction_of_native_contacts(top, x) for x in frames]
-    @test radius_of_gyration(s) ≈ [radius_of_gyration(x) for x in frames]
+    @test total_energy(s) ≈ [energy(sbm, x) for x in frames]
+    @test fraction_of_native_contacts(s) ≈ [fraction_of_native_contacts(sbm, x) for x in frames]
+    @test radius_of_gyration(s) ≈ radius_of_gyration(PlainCoordinates(frames))
 
     # the areas, frame by frame and bead by bead
     a = sasa_particles(s)
-    @test size(a.total) == (natoms(top), 4)
+    @test size(a.total) == (natoms(sbm), 4)
     @test a.total ≈ a.backbone .+ a.sidechain
-    @test a.total[:, 2] ≈ sasa_particles(top, frames[2]).total
-    @test vec(sum(a.total; dims=1))[3] ≈ sum(sasa_particles(top, frames[3]).total)
+    @test a.total[:, 2] ≈ sasa_particles(sbm, frames[2]).total
+    @test vec(sum(a.total; dims=1))[3] ≈ sum(sasa_particles(sbm, frames[3]).total)
 
     # the frame range is respected
     half = Simulation(MolSimToolkit.StructureBasedModels.sbm_trajectory(s); step=2)
@@ -197,9 +197,9 @@ _accessibility_parameters(c::SBMCosolvent) = c.params
     @test radius_of_gyration(half) ≈ radius_of_gyration(s)[[1, 3]]
 
     # with a cosolvent, the energy includes the transfer term
-    sc = SBMSimulation(top, x0; temperature=140.0, seed=1, cosolvent=SBMCosolvent("urea" => 4.0))
+    sc = SBMSimulation(sbm, x0; temperature=140.0, seed=1, cosolvent=SBMCosolvent("urea" => 4.0))
     sw = simulate!(sc; nsteps=400, save_positions=100)
     xc = [[SVector{3,Float64}(p) for p in positions(f)] for f in sw]
-    @test total_energy(sw) ≉ [energy(top, x) for x in xc]
+    @test total_energy(sw) ≉ [energy(sbm, x) for x in xc]
     @test total_energy(sw)[end] ≈ MolSimToolkit.StructureBasedModels.total_energy(sc) rtol = 1e-8
 end

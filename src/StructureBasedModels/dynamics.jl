@@ -14,9 +14,9 @@
 #
 
 """
-    SBMDynamics(top::StructureBasedModel, x0::AbstractVector; kargs...)
+    SBMDynamics(sbm::StructureBasedModel, x0::AbstractVector; kargs...)
 
-Langevin-dynamics sampler of the structure-based model `top`, starting from the
+Langevin-dynamics sampler of the structure-based model `sbm`, starting from the
 configuration `x0` (a vector of 3D positions, in Å).
 
 ## Keyword arguments
@@ -29,7 +29,7 @@ configuration `x0` (a vector of 3D positions, in Å).
 - `dt`: time step (default: `0.005`, i.e. 0.5 fs).
 - `γ`: friction coefficient (default: `1.0`).
 - `cutoff`: cutoff of the non-native repulsion, in Å (default: `Inf`, all pairs).
-- `masses`: per-bead masses, in amu (default: those of the topology).
+- `masses`: per-bead masses, in amu (default: those of the model).
 - `seed`: seed of the random number generator.
 
 The forces are the analytic gradients of [`energy`](@ref); see
@@ -39,7 +39,7 @@ in [`SBMReplicaExchange`](@ref).
 ## Example
 
 ```julia-repl
-julia> dyn = SBMDynamics(top, x; temperature=165.0, seed=1);
+julia> dyn = SBMDynamics(sbm, x; temperature=165.0, seed=1);
 
 julia> traj = simulate!(dyn; nsteps=10^6, nequil=10^5, save_positions=1000);
 ```
@@ -47,7 +47,7 @@ julia> traj = simulate!(dyn; nsteps=10^6, nequil=10^5, save_positions=1000);
 """
 mutable struct SBMDynamics{C,R<:Random.AbstractRNG} <: SBMSampler
     const title::String
-    const top::StructureBasedModel
+    const sbm::StructureBasedModel
     const index::SBMIndex
     const x::Vector{SVector{3,Float64}}
     const v::Vector{SVector{3,Float64}}
@@ -65,19 +65,19 @@ mutable struct SBMDynamics{C,R<:Random.AbstractRNG} <: SBMSampler
 end
 
 function SBMDynamics(
-    top::StructureBasedModel, x0::AbstractVector;
+    sbm::StructureBasedModel, x0::AbstractVector;
     title::AbstractString="",
     temperature::Real=120.0,
     cosolvent=nothing,
     dt::Real=0.005,
     γ::Real=1.0,
     cutoff::Real=Inf,
-    masses::AbstractVector=top.masses,
+    masses::AbstractVector=sbm.masses,
     seed=nothing,
-    index::SBMIndex=SBMIndex(top),
+    index::SBMIndex=SBMIndex(sbm),
 )
-    n = natoms(top)
-    x = _initial_configuration(top, x0)
+    n = natoms(sbm)
+    x = _initial_configuration(sbm, x0)
     β = _inverse_temperature(temperature)
     dt > 0 || throw(ArgumentError("The time step must be positive, got $dt"))
     γ >= 0 || throw(ArgumentError("The friction cannot be negative, got $γ"))
@@ -88,8 +88,8 @@ function SBMDynamics(
     v = [zero(SVector{3,Float64}) for _ in 1:n]
     f = [zero(SVector{3,Float64}) for _ in 1:n]
     dyn = SBMDynamics(
-        String(title), top, index, x, v, f, mass, 0.0, Float64(temperature),
-        β, Float64(cutoff), _init_cosolvent(cosolvent, top, x),
+        String(title), sbm, index, x, v, f, mass, 0.0, Float64(temperature),
+        β, Float64(cutoff), _init_cosolvent(cosolvent, sbm, x),
         Float64(dt), Float64(γ), rng, 0,
     )
     _forces!(dyn)
@@ -99,7 +99,7 @@ end
 
 function Base.show(io::IO, ::MIME"text/plain", dyn::SBMDynamics)
     print(io, chomp("""
-    SBMDynamics$(_title_label(dyn.title)) of $(natoms(dyn.top)) beads
+    SBMDynamics$(_title_label(dyn.title)) of $(natoms(dyn.sbm)) beads
         temperature: $(dyn.temperature)
         time step: $(dyn.dt), friction: $(dyn.γ)
         steps: $(dyn.nsteps)
@@ -145,7 +145,7 @@ end
 
 # Forces and potential energy of the current configuration
 function _forces!(dyn::SBMDynamics)
-    e = forces!(dyn.f, dyn.top, dyn.x; cutoff=dyn.cutoff, index=dyn.index)
+    e = forces!(dyn.f, dyn.sbm, dyn.x; cutoff=dyn.cutoff, index=dyn.index)
     e += _cosolvent_forces!(dyn)
     dyn.energy = e
     return e
@@ -248,53 +248,53 @@ _after_exchange!(dyn::SBMDynamics) = (_forces!(dyn); nothing)
     using Statistics: mean
 
     ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
-    top = StructureBasedModel(ats)
+    sbm = StructureBasedModel(ats)
     x = [SVector{3,Float64}(position(at)) for at in ats if name(at) == "CA"]
 
-    dyn = SBMDynamics(top, x; temperature=150.0, dt=0.005, seed=1)
+    dyn = SBMDynamics(sbm, x; temperature=150.0, dt=0.005, seed=1)
     @test dyn.temperature == 150.0
     @test temperature!(dyn, 120.0).β ≈ 1 / (boltzmann_constant * 120.0)
     @test kinetic_energy(dyn) > 0
-    @test_throws ArgumentError SBMDynamics(top, x; temperature=-1.0)
-    @test_throws ArgumentError SBMDynamics(top, x; dt=0.0)
-    @test_throws ArgumentError SBMDynamics(top, x[1:end-1])
+    @test_throws ArgumentError SBMDynamics(sbm, x; temperature=-1.0)
+    @test_throws ArgumentError SBMDynamics(sbm, x; dt=0.0)
+    @test_throws ArgumentError SBMDynamics(sbm, x[1:end-1])
 
     # the running energy is the energy of the current configuration
-    d = SBMDynamics(top, x; temperature=150.0, dt=0.005, seed=2)
+    d = SBMDynamics(sbm, x; temperature=150.0, dt=0.005, seed=2)
     step!(d, 2000)
     @test d.energy ≈ total_energy(d) rtol = 1e-10
     @test d.nsteps == 2000
 
     # without friction the total energy is conserved
-    nve = SBMDynamics(top, x; temperature=120.0, γ=0.0, dt=0.002, seed=3)
+    nve = SBMDynamics(sbm, x; temperature=120.0, γ=0.0, dt=0.002, seed=3)
     e0 = nve.energy + kinetic_energy(nve)
     step!(nve, 5000)
     e1 = nve.energy + kinetic_energy(nve)
     @test abs(e1 - e0) < 0.01 * abs(e0)
 
     # the thermostat samples the right kinetic temperature
-    th = SBMDynamics(top, x; temperature=165.0, dt=0.005, γ=1.0, seed=4)
+    th = SBMDynamics(sbm, x; temperature=165.0, dt=0.005, γ=1.0, seed=4)
     step!(th, 10000)
     Ts = [(step!(th, 10); instantaneous_temperature(th)) for _ in 1:2000]
     @test mean(Ts) ≈ 165.0 rtol = 0.05
 
     # with a cosolvent the running energy stays consistent as well
-    dc = SBMDynamics(top, x; temperature=160.0, dt=0.005, seed=5,
+    dc = SBMDynamics(sbm, x; temperature=160.0, dt=0.005, seed=5,
         cosolvent=SBMCosolvent("urea"; concentration=2.0))
     step!(dc, 2000)
     @test dc.energy ≈ total_energy(dc) rtol = 1e-10
 
     # deep in the folded basin the dynamics and the Monte-Carlo sampler agree
-    md = SBMDynamics(top, x; temperature=130.0, dt=0.005, γ=1.0, seed=6)
+    md = SBMDynamics(sbm, x; temperature=130.0, dt=0.005, γ=1.0, seed=6)
     step!(md, 20000)
-    Qmd = [(step!(md, 50); fraction_of_native_contacts(top, md.x)) for _ in 1:1000]
-    mc = SBMSimulation(top, x; temperature=130.0, seed=6)
+    Qmd = [(step!(md, 50); fraction_of_native_contacts(sbm, md.x)) for _ in 1:1000]
+    mc = SBMSimulation(sbm, x; temperature=130.0, seed=6)
     simulate!(mc; nsteps=200, nequil=2000, save_positions=200)
-    Qmc = [(step!(mc, 5); fraction_of_native_contacts(top, mc.x)) for _ in 1:1000]
+    Qmc = [(step!(mc, 5); fraction_of_native_contacts(sbm, mc.x)) for _ in 1:1000]
     @test mean(Qmd) ≈ mean(Qmc) atol = 0.03
 
     # the dynamics can be used as the sampler of a replica exchange
-    remd = SBMReplicaExchange(top, x, temperature_ladder(140.0, 170.0, 4);
+    remd = SBMReplicaExchange(sbm, x, temperature_ladder(140.0, 170.0, 4);
         sampler=SBMDynamics, nexchange=200, parallel=false, seed=7, dt=0.005)
     trajs = simulate!(remd; nsteps=20000, nequil=2000, save_positions=1000)
     @test length(trajs) == 4
@@ -303,7 +303,7 @@ _after_exchange!(dyn::SBMDynamics) = (_forces!(dyn); nothing)
     @test step!(remd.replicas[1], 10) === remd.replicas[1]
 
     # the driver: equilibration first, then one sample every `save_positions` steps
-    sd = SBMDynamics(top, x; temperature=150.0, dt=0.005, seed=8)
+    sd = SBMDynamics(sbm, x; temperature=150.0, dt=0.005, seed=8)
     traj = simulate!(sd; nsteps=2000, nequil=500, save_positions=100)
     @test traj isa Simulation{SBMSimulationType}
     @test length(traj) == 20

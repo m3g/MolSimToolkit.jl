@@ -243,9 +243,9 @@ function virtual_cb(x::AbstractVector, i::Integer, L::Real, wd::Real, wa::Real)
 end
 
 """
-    SBMAccessibility(top::StructureBasedModel; params=SBMAccessibilityParameters())
+    SBMAccessibility(sbm::StructureBasedModel; params=SBMAccessibilityParameters())
 
-Coarse-grained accessibility model of the structure-based model `top`: it holds,
+Coarse-grained accessibility model of the structure-based model `sbm`: it holds,
 for each bead, the parameters of the burial-to-area relation of its residue type
 (the backbone and side-chain areas with no neighbours at all, and how they decay
 with burial) and the geometry of its virtual side-chain site.
@@ -274,21 +274,21 @@ struct SBMAccessibility
     r0sc::Vector{Float64}
 end
 
-function SBMAccessibility(top::StructureBasedModel; params::SBMAccessibilityParameters=SBMAccessibilityParameters())
+function SBMAccessibility(sbm::StructureBasedModel; params::SBMAccessibilityParameters=SBMAccessibilityParameters())
     if params.min_sequence_distance < 1 || params.min_sequence_distance_sc < 1
         throw(ArgumentError("The minimum sequence distances must be at least 1: a bead does not bury itself."))
     end
-    n = natoms(top)
+    n = natoms(sbm)
     isgly = Vector{Bool}(undef, n)
     Abb = Vector{Float64}(undef, n); n0bb = Vector{Float64}(undef, n); pbb = Vector{Float64}(undef, n)
     Asc = Vector{Float64}(undef, n); n0sc = Vector{Float64}(undef, n); psc = Vector{Float64}(undef, n)
     cbL = Vector{Float64}(undef, n); cbwd = Vector{Float64}(undef, n)
     cbwa = Vector{Float64}(undef, n); r0sc = Vector{Float64}(undef, n)
     for i in 1:n
-        rtype = PDBTools.threeletter(top.resnames[i])
+        rtype = PDBTools.threeletter(sbm.resnames[i])
         isgly[i] = rtype == "GLY"
         haskey(SBM_ACCESSIBILITY_PERTYPE, rtype) || throw(ArgumentError("""\n
-            No accessibility parameters for residue $(top.resnames[i]) (bead $i,
+            No accessibility parameters for residue $(sbm.resnames[i]) (bead $i,
             interpreted as "$rtype"). The model only covers the twenty standard
             amino acids.
 
@@ -387,7 +387,7 @@ function _sc_area(acc::SBMAccessibility, n::Real, i::Integer)
 end
 
 """
-    PDBTools.sasa_particles(model::StructureBasedModel, x::AbstractVector; kargs...)
+    PDBTools.sasa_particles(sbm::StructureBasedModel, x::AbstractVector; kargs...)
     PDBTools.sasa_particles(acc::SBMAccessibility, x::AbstractVector)
 
 Solvent accessible surface areas, in Å², of the configuration `x` of a
@@ -423,11 +423,11 @@ julia> using MolSimToolkit, PDBTools
 
 julia> atoms = read_pdb("native.pdb", "protein");
 
-julia> model = StructureBasedModel(atoms);
+julia> sbm = StructureBasedModel(atoms);
 
 julia> x = [SVector{3,Float64}(position(at)) for at in atoms if PDBTools.name(at) == "CA"];
 
-julia> a = sasa_particles(model, x);
+julia> a = sasa_particles(sbm, x);
 
 julia> sum(a.total), sum(a.backbone), sum(a.sidechain)
 (5301.4, 2076.3, 3225.1)
@@ -440,9 +440,9 @@ function PDBTools.sasa_particles(acc::SBMAccessibility, x::AbstractVector)
 end
 
 function PDBTools.sasa_particles(
-    model::StructureBasedModel, x::AbstractVector; kargs...
+    sbm::StructureBasedModel, x::AbstractVector; kargs...
 )
-    return PDBTools.sasa_particles(SBMAccessibility(model; kargs...), x)
+    return PDBTools.sasa_particles(SBMAccessibility(sbm; kargs...), x)
 end
 
 """
@@ -483,7 +483,7 @@ Only the cosolvents of the `Accessibility` model are available.
 ## Example
 
 ```julia-repl
-julia> sim = SBMSimulation(top, x; temperature=170.0, cosolvent=SBMCosolvent("urea"; concentration=2.0))
+julia> sim = SBMSimulation(sbm, x; temperature=170.0, cosolvent=SBMCosolvent("urea"; concentration=2.0))
 
 julia> counteracting = SBMCosolvent("urea" => 4.0, "tmao" => 2.0);
 ```
@@ -533,10 +533,10 @@ const _kcal_to_kJ = 4.184
 
 # Backbone and side-chain coefficients of the transfer model for each bead, in
 # kcal/mol/Å² at 1 M of the given cosolvent
-function _transfer_coefficients(top::StructureBasedModel, cosolvent::AbstractString)
-    cbb = Vector{Float64}(undef, natoms(top))
-    csc = Vector{Float64}(undef, natoms(top))
-    for (i, resname) in enumerate(top.resnames)
+function _transfer_coefficients(sbm::StructureBasedModel, cosolvent::AbstractString)
+    cbb = Vector{Float64}(undef, natoms(sbm))
+    csc = Vector{Float64}(undef, natoms(sbm))
+    for (i, resname) in enumerate(sbm.resnames)
         rtype = PDBTools.threeletter(resname)
         cbb[i], csc[i] = PDBTools.tfe_asa(PDBTools.Accessibility, cosolvent, rtype)
     end
@@ -546,11 +546,11 @@ end
 # The same for a whole mixture, in kJ/mol/Å² at its concentrations. The
 # components are additive, so the mixture collapses into one effective
 # coefficient per bead: nothing downstream sees it.
-function _transfer_coefficients(top::StructureBasedModel, spec::SBMCosolvent)
-    cbb = zeros(natoms(top))
-    csc = zeros(natoms(top))
+function _transfer_coefficients(sbm::StructureBasedModel, spec::SBMCosolvent)
+    cbb = zeros(natoms(sbm))
+    csc = zeros(natoms(sbm))
     for (name, molarity) in spec.components
-        bb, sc = _transfer_coefficients(top, name)
+        bb, sc = _transfer_coefficients(sbm, name)
         cbb .+= (_kcal_to_kJ * molarity) .* bb
         csc .+= (_kcal_to_kJ * molarity) .* sc
     end
@@ -579,10 +579,10 @@ mutable struct SBMCosolventState
     const isaffected::Vector{Bool}
 end
 
-function SBMCosolventState(spec::SBMCosolvent, top::StructureBasedModel)
-    n = natoms(top)
-    acc = SBMAccessibility(top; params=spec.params)
-    cbb, csc = _transfer_coefficients(top, spec)
+function SBMCosolventState(spec::SBMCosolvent, sbm::StructureBasedModel)
+    n = natoms(sbm)
+    acc = SBMAccessibility(sbm; params=spec.params)
+    cbb, csc = _transfer_coefficients(sbm, spec)
     return SBMCosolventState(
         spec, acc, cbb, csc,
         zeros(n), zeros(n), Vector{SVector{3,Float64}}(undef, n), 0.0,
@@ -593,8 +593,8 @@ end
 
 # The state of the cosolvent term for the configuration `x`
 _init_cosolvent(::Nothing, ::StructureBasedModel, ::AbstractVector) = nothing
-_init_cosolvent(spec::SBMCosolvent, top::StructureBasedModel, x::AbstractVector) =
-    _refresh_cosolvent!(SBMCosolventState(spec, top), x)
+_init_cosolvent(spec::SBMCosolvent, sbm::StructureBasedModel, x::AbstractVector) =
+    _refresh_cosolvent!(SBMCosolventState(spec, sbm), x)
 
 # Recomputes the state for a configuration that was not reached by moves: the
 # initial one, one read from a checkpoint, or one that comes from the GPU
@@ -749,10 +749,10 @@ function _exchange_cosolvent!(sa::SBMCosolventState, sb::SBMCosolventState)
 end
 
 """
-    PDBTools.transfer_free_energy(top::StructureBasedModel, x::AbstractVector, cosolvent="urea"; params=SBMAccessibilityParameters())
+    PDBTools.transfer_free_energy(sbm::StructureBasedModel, x::AbstractVector, cosolvent="urea"; params=SBMAccessibilityParameters())
 
 Transfer free energy, in kcal/mol at 1 M cosolvent, of the configuration `x` of
-the structure-based model `top`, from the coarse-grained accessible areas of
+the structure-based model `sbm`, from the coarse-grained accessible areas of
 `PDBTools.sasa_particles` and the coefficients of the `PDBTools.Accessibility`
 transfer model.
 
@@ -767,28 +767,28 @@ julia> using MolSimToolkit, PDBTools
 
 julia> ats = read_pdb("native.pdb", "protein");
 
-julia> top = StructureBasedModel(ats);
+julia> sbm = StructureBasedModel(ats);
 
 julia> x = [position(at) for at in ats if name(at) == "CA"];
 
-julia> transfer_free_energy(top, x, "urea").tot   # coarse-grained
+julia> transfer_free_energy(sbm, x, "urea").tot   # coarse-grained
 
 julia> transfer_free_energy(ats, "urea").tot      # all-atom
 ```
 
 """
 function PDBTools.transfer_free_energy(
-    top::StructureBasedModel, x::AbstractVector, cosolvent::AbstractString="urea";
+    sbm::StructureBasedModel, x::AbstractVector, cosolvent::AbstractString="urea";
     params::SBMAccessibilityParameters=SBMAccessibilityParameters(),
 )
     name = first(_checked_component(cosolvent, 1.0))
-    bb_areas, sc_areas = accessible_areas(SBMAccessibility(top; params), x)
-    cbb, csc = _transfer_coefficients(top, name)
+    bb_areas, sc_areas = accessible_areas(SBMAccessibility(sbm; params), x)
+    cbb, csc = _transfer_coefficients(sbm, name)
     rbb = Float32.(cbb .* bb_areas)
     rsc = Float32.(csc .* sc_areas)
     bb = sum(rbb)
     sc = sum(rsc)
-    return PDBTools.TransferFreeEnergy{PDBTools.Accessibility}(natoms(top), bb + sc, bb, sc, rbb, rsc, name)
+    return PDBTools.TransferFreeEnergy{PDBTools.Accessibility}(natoms(sbm), bb + sc, bb, sc, rbb, rsc, name)
 end
 
 @testitem "SBM accessibility and cosolvent" begin
@@ -810,7 +810,7 @@ end
     @test _switch(4.0, 8.0) > _switch(12.0, 8.0)
 
     ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
-    top = StructureBasedModel(ats)
+    sbm = StructureBasedModel(ats)
     x = [SVector{3,Float64}(position(at)) for at in ats if name(at) == "CA"]
 
     # The virtual Cβ reproduces the real Cβ positions
@@ -827,8 +827,8 @@ end
     @test virtual_cb(x, length(x)) == x[length(x)]
 
     # Accessible areas: a folded structure is less accessible than an extended one
-    acc = SBMAccessibility(top)
-    @test length(acc) == natoms(top)
+    acc = SBMAccessibility(sbm)
+    @test length(acc) == natoms(sbm)
     bb, sc = accessible_areas(acc, x)
     @test all(>=(0), bb)
     @test all(>=(0), sc)
@@ -842,32 +842,32 @@ end
     @test all(acc.Asc[i] > 20 for i in eachindex(acc.Asc) if !acc.isgly[i])
     # glycines have no side chain
     @test all(sc[i] == 0 for i in eachindex(sc) if acc.isgly[i])
-    @test occursin("SBMAccessibility of $(natoms(top)) beads", repr(MIME"text/plain"(), acc))
+    @test occursin("SBMAccessibility of $(natoms(sbm)) beads", repr(MIME"text/plain"(), acc))
 
     ats_straight = read_pdb(PDBTools.test_file("1MJC_straight.pdb"), "protein")
-    top_straight = StructureBasedModel(ats_straight)
+    sbm_straight = StructureBasedModel(ats_straight)
     xs = [SVector{3,Float64}(position(at)) for at in ats_straight if name(at) == "CA"]
-    bbs, scs = accessible_areas(SBMAccessibility(top_straight), xs)
+    bbs, scs = accessible_areas(SBMAccessibility(sbm_straight), xs)
     @test sum(bbs) > sum(bb)
     @test sum(scs) > sum(sc)
 
     # The coarse-grained transfer free energies agree with the all-atom ones to
     # better than 20%, and reproduce the sign of the m-value of every cosolvent
     for cosolvent in ("urea", "tmao", "sucrose")
-        cg = transfer_free_energy(top, x, cosolvent).tot
+        cg = transfer_free_energy(sbm, x, cosolvent).tot
         aa = transfer_free_energy(ats, cosolvent; model=PDBTools.Accessibility).tot
         @test cg ≈ aa rtol = 0.25
-        cg_m = transfer_free_energy(top_straight, xs, cosolvent).tot - cg
+        cg_m = transfer_free_energy(sbm_straight, xs, cosolvent).tot - cg
         aa_m = transfer_free_energy(ats_straight, cosolvent; model=PDBTools.Accessibility).tot - aa
         @test sign(cg_m) == sign(aa_m)
         @test cg_m ≈ aa_m rtol = 0.7
     end
     # urea favors the unfolded state, the osmolytes favor the folded one
-    @test transfer_free_energy(top_straight, xs, "urea").tot < transfer_free_energy(top, x, "urea").tot
-    @test transfer_free_energy(top_straight, xs, "tmao").tot > transfer_free_energy(top, x, "tmao").tot
+    @test transfer_free_energy(sbm_straight, xs, "urea").tot < transfer_free_energy(sbm, x, "urea").tot
+    @test transfer_free_energy(sbm_straight, xs, "tmao").tot > transfer_free_energy(sbm, x, "tmao").tot
 
     # --- mixtures of cosolvents
-    ener(spec) = _init_cosolvent(spec, top, x).energy
+    ener(spec) = _init_cosolvent(spec, sbm, x).energy
     # the components are additive, exactly: that is the whole implementation
     u4 = ener(SBMCosolvent("urea"; concentration=4.0))
     t2 = ener(SBMCosolvent("tmao"; concentration=2.0))
@@ -882,8 +882,8 @@ end
     @test ener(SBMCosolvent("urea" => 2.0, "tmao" => 1.0)) ≈ (u4 + t2) / 2
     # counteraction: a mixture exists whose m-value very nearly vanishes while
     # neither component's does
-    m(spec) = sum(c * (transfer_free_energy(top_straight, xs, n).tot -
-                       transfer_free_energy(top, x, n).tot)
+    m(spec) = sum(c * (transfer_free_energy(sbm_straight, xs, n).tot -
+                       transfer_free_energy(sbm, x, n).tot)
                   for (n, c) in spec.components)
     mu = m(SBMCosolvent("urea" => 1.0)); mt = m(SBMCosolvent("tmao" => 1.0))
     @test mu < 0 && mt > 0
@@ -905,11 +905,11 @@ end
     # keeps following a full recomputation, as it must for the single-cosolvent
     # case: the mixture is invisible below the effective coefficients
     let mix = SBMCosolvent("urea" => 4.0, "tmao" => 2.0),
-        sim = SBMSimulation(top, x; temperature=170.0, seed=7, cosolvent=mix)
+        sim = SBMSimulation(sbm, x; temperature=170.0, seed=7, cosolvent=mix)
         @test sim.energy ≈ total_energy(sim) rtol = 1e-8
         step!(sim, 20)
         @test sim.energy ≈ total_energy(sim) rtol = 1e-6
-        fresh = _init_cosolvent(mix, top, sim.x)
+        fresh = _init_cosolvent(mix, sbm, sim.x)
         @test sim.cosolvent.energy ≈ fresh.energy rtol = 1e-6
         @test occursin("urea", _cosolvent_label(sim.cosolvent))
         @test occursin("tmao", _cosolvent_label(sim.cosolvent))
@@ -918,14 +918,14 @@ end
     # The cosolvent term is consistent during a simulation: the incremental
     # update of the burial coordinates must follow a full recomputation
     for cosolvent in ("urea", "tmao")
-        sim = SBMSimulation(top, x; temperature=170.0, seed=5,
+        sim = SBMSimulation(sbm, x; temperature=170.0, seed=5,
             cosolvent=SBMCosolvent(cosolvent; concentration=2.0))
         e0 = sim.energy
         @test e0 ≈ total_energy(sim) rtol = 1e-8
         step!(sim, 20)
         @test sim.energy ≈ total_energy(sim) rtol = 1e-6
         # the cached state matches a state built from the current positions
-        fresh = _init_cosolvent(SBMCosolvent(cosolvent; concentration=2.0), top, sim.x)
+        fresh = _init_cosolvent(SBMCosolvent(cosolvent; concentration=2.0), sbm, sim.x)
         @test sim.cosolvent.energy ≈ fresh.energy rtol = 1e-6
         @test all(isapprox.(sim.cosolvent.nbb, fresh.nbb; rtol=1e-6))
         @test all(isapprox.(sim.cosolvent.nsc, fresh.nsc; rtol=1e-6))
@@ -934,7 +934,7 @@ end
 
     # and that recomputation reads the configuration only: an error in what the
     # moves carry along cannot hide from it
-    let sim = SBMSimulation(top, x; seed=5, cosolvent=SBMCosolvent("urea" => 2.0))
+    let sim = SBMSimulation(sbm, x; seed=5, cosolvent=SBMCosolvent("urea" => 2.0))
         e = total_energy(sim)
         sim.cosolvent.energy += 1.0
         @test total_energy(sim) == e
@@ -942,16 +942,16 @@ end
 
     # Each move type keeps the cosolvent state consistent
     for p in ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
-        sim = SBMSimulation(top, x; temperature=170.0, seed=9, move_probabilities=p,
+        sim = SBMSimulation(sbm, x; temperature=170.0, seed=9, move_probabilities=p,
             cosolvent=SBMCosolvent("urea"))
         step!(sim, 10)
         @test sim.energy ≈ total_energy(sim) rtol = 1e-6
     end
 
     # Zero concentration is the model without cosolvent
-    sim0 = SBMSimulation(top, x; temperature=170.0, seed=5, cosolvent=SBMCosolvent("urea"; concentration=0.0))
+    sim0 = SBMSimulation(sbm, x; temperature=170.0, seed=5, cosolvent=SBMCosolvent("urea"; concentration=0.0))
     @test sim0.cosolvent.energy ≈ 0.0
-    @test sim0.energy ≈ energy(top, x)
+    @test sim0.energy ≈ energy(sbm, x)
 
     # The area function itself: the amplitude at zero burial, and a negative
     # burial -- which a trial move can produce by cancellation -- clamped to it
@@ -975,15 +975,15 @@ end
     @test parts.backbone == bb
     @test parts.sidechain == sc
     @test parts.total ≈ bb .+ sc
-    @test sasa_particles(top, x).total ≈ parts.total
+    @test sasa_particles(sbm, x).total ≈ parts.total
 
     # Replica exchange swaps the cosolvent state with the configuration. At
     # equal composition the energies travel with it; at different composition
     # they cannot, because the coefficients scale with the concentration, and
     # each side is recomputed instead.
     using MolSimToolkit.StructureBasedModels: _exchange_cosolvent!
-    a = SBMSimulation(top, x; temperature=150.0, seed=11, cosolvent=SBMCosolvent("urea"; concentration=2.0))
-    b = SBMSimulation(top, x; temperature=190.0, seed=12, cosolvent=SBMCosolvent("urea"; concentration=2.0))
+    a = SBMSimulation(sbm, x; temperature=150.0, seed=11, cosolvent=SBMCosolvent("urea"; concentration=2.0))
+    b = SBMSimulation(sbm, x; temperature=190.0, seed=12, cosolvent=SBMCosolvent("urea"; concentration=2.0))
     step!(a, 50); step!(b, 50)
     ea, eb = a.cosolvent.energy, b.cosolvent.energy
     nbb_a = copy(a.cosolvent.nbb)
@@ -992,7 +992,7 @@ end
     @test b.cosolvent.energy == ea
     @test b.cosolvent.nbb == nbb_a
 
-    c = SBMSimulation(top, x; temperature=190.0, seed=13, cosolvent=SBMCosolvent("urea"; concentration=4.0))
+    c = SBMSimulation(sbm, x; temperature=190.0, seed=13, cosolvent=SBMCosolvent("urea"; concentration=4.0))
     step!(c, 50)
     _exchange_cosolvent!(a.cosolvent, c.cosolvent)
     @test a.cosolvent.energy ≈ _cosolvent_energy(a.cosolvent) rtol = 1e-10
@@ -1003,6 +1003,6 @@ end
     @test_throws ArgumentError SBMCosolvent("not_a_cosolvent")
     @test_throws ArgumentError SBMCosolvent("urea"; concentration=-1.0)
     @test_throws ArgumentError accessible_areas(acc, x[1:end-1])
-    @test_throws ArgumentError transfer_free_energy(top, x, "not_a_cosolvent")
-    @test_throws ArgumentError SBMAccessibility(top; params=SBMAccessibilityParameters(; min_sequence_distance=0))
+    @test_throws ArgumentError transfer_free_energy(sbm, x, "not_a_cosolvent")
+    @test_throws ArgumentError SBMAccessibility(sbm; params=SBMAccessibilityParameters(; min_sequence_distance=0))
 end

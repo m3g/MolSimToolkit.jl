@@ -5,10 +5,10 @@ using MolSimToolkit, PDBTools, LazyArtifacts, StaticArrays, Printf, Statistics
 using MolSimToolkit.StructureBasedModels: temperature_ladder
 seed = parse(Int, ARGS[1])
 ats = read_pdb(PDBTools.test_file("1MJC_native.pdb"), "protein")
-top = StructureBasedModel(ats; warn_chain_breaks=false)
+sbm = StructureBasedModel(ats; warn_chain_breaks=false)
 xnat = [SVector{3,Float64}(position(at)) for at in ats if PDBTools.name(at) == "CA"]
 lad = temperature_ladder(130.0, 210.0, 8)
-remd = SBMReplicaExchange(top, xnat, lad; nexchange=10, seed=seed,
+remd = SBMReplicaExchange(sbm, xnat, lad; nexchange=10, seed=seed,
                           cosolvent=SBMCosolvent("urea"; concentration=2.0), parallel=false)
 tr = simulate!(remd; nsteps=132_000, nequil=12_000, save_positions=50)
 r = exchange_ratio(remd)
