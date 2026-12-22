@@ -474,16 +474,21 @@ end
     # nor does one whose remaining sweeps reach no sample, which is found out
     # before running them
     @test_throws ArgumentError simulate!(mkremd(); nsweeps=420, save_positions=50, checkpoint=sfile, restart=true)
-    # the frames of the first part are not written over by the second
+    # the frames of the first part are not written over by the next ones: each
+    # restart goes to a name of its own, and the same call serves all of them
     tfile = joinpath(dir, "run.dcd")
     cfile2 = joinpath(dir, "run.ckp")
-    simulate!(mkremd(); nsweeps=100, save_positions=50, checkpoint=cfile2, trajectory_file=tfile)
-    @test_throws ArgumentError simulate!(mkremd(); nsweeps=200, save_positions=50,
-        checkpoint=cfile2, restart=true, trajectory_file=tfile)
-    @test length(Simulation(top, joinpath(dir, "run_1.dcd"))) == 2
-    simulate!(mkremd(); nsweeps=200, save_positions=50,
-        checkpoint=cfile2, restart=true, trajectory_file=joinpath(dir, "run_b.dcd"))
-    @test sbm_trajectory(Simulation(top, joinpath(dir, "run_b_1.dcd"))).sweep == [150, 200]
+    for nsweeps in (100, 200, 300)
+        simulate!(mkremd(); nsweeps, save_positions=50, checkpoint=cfile2, restart=true, trajectory_file=tfile)
+    end
+    sweeps(name) = sbm_trajectory(Simulation(top, joinpath(dir, name))).sweep
+    @test sweeps("run_1.dcd") == [50, 100]
+    @test sweeps("run_restart1_1.dcd") == [150, 200]
+    @test sweeps("run_restart2_4.dcd") == [250, 300]
+    # a name that is free is used as given
+    simulate!(mkremd(); nsweeps=400, save_positions=50,
+        checkpoint=cfile2, restart=true, trajectory_file=joinpath(dir, "other.dcd"))
+    @test sweeps("other_1.dcd") == [350, 400]
     # restarting from a file that is not there yet starts from the beginning
     fresh = mkremd()
     simulate!(fresh; nsweeps=400, nequil=100, save_positions=50,

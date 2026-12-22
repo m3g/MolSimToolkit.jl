@@ -325,12 +325,12 @@ the ones from before it are in whatever the first run did with them, and a
 checkpoint that has already reached `nsweeps` is an error rather than a run of
 no frames.
 
-A run long enough to be worth restarting is better written to disk as it goes,
-with `trajectory_file`. Give each continuation a new file name: one that already
-exists is refused when restarting, since writing to it would destroy the frames
-of the first part. Those of the two parts may overlap, because the first one kept
-sampling after its last checkpoint; `sbm_trajectory(simulation).sweep` tells
-where.
+With `trajectory_file`, a restart does not write over the frames of the run it
+continues: if the files exist, it adds `restart1` to the name, then `restart2`,
+and so on, so that `"run.dcd"` gives `run_1.dcd` and the rest at first and
+`run_restart1_1.dcd` and the rest when continued. The frames of two consecutive
+parts may overlap, because the first one kept sampling after its last
+checkpoint; `sbm_trajectory(simulation).sweep` tells where.
 
 If `restart=true` and the file does not exist, the run starts from the
 beginning, equilibration included, which is what makes a single script usable
@@ -360,12 +360,6 @@ function simulate!(
     isweep = 0
     resuming = restart && isfile(checkpoint)
     if resuming
-        existing = filter(f -> !isnothing(f) && isfile(f), files)
-        isempty(existing) || throw(ArgumentError("""\n
-            Restarting from $checkpoint, but $(first(existing)) already exists: writing to it
-            would destroy the frames of the run being continued. Give another `trajectory_file`.
-
-        """))
         (; sweep, parity) = read_checkpoint!(remd, checkpoint)
         isweep = sweep
         isweep < nsweeps || throw(ArgumentError("""\n
@@ -374,6 +368,7 @@ function simulate!(
 
         """))
         _check_sampling(nsweeps, save_positions, isweep)
+        files = _restart_files(trajectory_file, nreplicas(remd))
     end
     progress = Progress((resuming ? 0 : nequil) + nsweeps - isweep;
         enabled=show_progress, desc="Running SBM REMD: ")

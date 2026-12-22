@@ -232,6 +232,20 @@ function _rung_files(stem::AbstractString, n::Integer, tags...)
     return [_tagged_file(stem, tags..., lpad(k, width, '0')) for k in 1:n]
 end
 
+# The files of a ladder that is continued from a checkpoint: those of the name
+# given, or of the first `restartN` of it that would not overwrite anything
+_restart_files(::Nothing, n::Integer) = _rung_files(nothing, n)
+function _restart_files(stem::AbstractString, n::Integer)
+    files = _rung_files(stem, n)
+    irestart = 0
+    while any(isfile, files)
+        irestart += 1
+        files = _rung_files(_tagged_file(stem, "restart$irestart"), n)
+    end
+    irestart > 0 && @info "Continuing the run: its frames are written to $(first(files)) and following."
+    return files
+end
+
 _ladder_files(::Nothing, remds::AbstractVector) = fill(nothing, length(remds))
 function _ladder_files(stem::AbstractString, remds::AbstractVector)
     tags = [isempty(remd.title) ? string(i) : remd.title for (i, remd) in enumerate(remds)]

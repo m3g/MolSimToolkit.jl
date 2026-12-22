@@ -255,10 +255,10 @@ exchange_ratio(remd)
 ```
 
 Since `restart=true` starts from the beginning when the file is not there yet,
-one script serves both the first launch and every continuation of it. If the
-script also writes its frames with `trajectory_file`, each continuation needs a
-new name for them: a restart refuses to write over the frames of the run it is
-continuing.
+one script serves both the first launch and every continuation of it. The frames
+written with `trajectory_file` are kept apart: a restart adds `restart1`,
+`restart2`... to the name instead of writing over the files of the run it
+continues.
 
 ### Running on a GPU
 
